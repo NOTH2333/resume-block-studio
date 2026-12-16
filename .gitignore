@@ -1,0 +1,24 @@
+# Dependencies & build output
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Local environment & secrets
+.env
+.env.*
+!.env.example
+
+# Real personal resume datasets (NEVER commit to public repo!)
+*my-resume-data*.json
+workbench-data.json
+*private*.json
+*.local.json
+src/data/privateSeedData.ts
+src/data/localSeedData.ts
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

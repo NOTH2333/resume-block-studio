@@ -1,0 +1,421 @@
+/* ==========================================================================
+   Resume Sheet Typography & 1:1 Executive Business PDF Style
+   ========================================================================== */
+
+.resume-sheet {
+  position: relative;
+  width: 210mm;
+  min-height: 297mm;
+  background: #ffffff;
+  color: #1a1a1a;
+  box-sizing: border-box;
+  padding: var(--r-pad-y, 10.5mm) var(--r-pad-x, 13.5mm);
+  font-family: var(--r-font-family);
+  font-size: var(--r-body-size, 9.25pt);
+  line-height: var(--r-line-height, 1.44);
+  box-shadow: 0 12px 38px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.06);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Header Block */
+.resume-header {
+  text-align: center;
+  padding-bottom: 7px;
+  margin-bottom: var(--r-sec-gap, 8px);
+  border-bottom: 1px solid #8c8c8c;
+}
+
+.resume-header-name {
+  font-size: 18.5pt;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--r-accent, #111111);
+  line-height: 1.25;
+  margin-bottom: 3px;
+}
+
+.resume-header-homepage {
+  font-size: 9.5pt;
+  font-weight: 600;
+  color: #111111;
+  line-height: 1.38;
+  margin-bottom: 2px;
+}
+
+.resume-header-homepage a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.resume-header-homepage a:hover {
+  text-decoration: underline;
+}
+
+.resume-header-meta {
+  font-size: 9.5pt;
+  font-weight: 400;
+  color: #222222;
+  line-height: 1.38;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0;
+}
+
+.resume-header-meta-sep {
+  margin: 0 6px;
+  color: #666666;
+  user-select: none;
+}
+
+/* L3 Section Block */
+.resume-section {
+  margin-bottom: var(--r-sec-gap, 8px);
+}
+
+.resume-section:last-child {
+  margin-bottom: 0;
+}
+
+.resume-section-header {
+  display: flex;
+  align-items: center;
+  font-size: var(--r-sec-size, 11pt);
+  font-weight: 700;
+  color: var(--r-accent, #111111);
+  line-height: 1.35;
+  padding-bottom: 2px;
+  margin-bottom: 5px;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.resume-section-header.divider-thin_gray {
+  border-bottom: 0.75px solid #cccccc;
+}
+
+.resume-section-header.divider-dark_gray {
+  border-bottom: 1.25px solid #666666;
+}
+
+.resume-section-header.divider-double {
+  border-bottom: 3px double #999999;
+}
+
+.resume-section-header.divider-none {
+  border-bottom: none;
+}
+
+.resume-section-prefix-dot {
+  display: inline-block;
+  margin-right: 4px;
+  font-weight: 900;
+  color: var(--r-accent, #111111);
+}
+
+.resume-section-prefix-square {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  background: var(--r-accent, #111111);
+  margin-right: 6px;
+  flex-shrink: 0;
+}
+
+.resume-section-prefix-bar {
+  display: inline-block;
+  width: 3px;
+  height: 12px;
+  background: var(--r-accent, #111111);
+  margin-right: 6px;
+  border-radius: 1px;
+  flex-shrink: 0;
+}
+
+/* Section Two-Column Layout */
+.resume-section-items-two-col {
+  display: grid;
+  column-gap: 14px;
+  row-gap: var(--r-item-gap, 2.5px);
+  align-items: start;
+}
+
+.resume-section-items-two-col.ratio-50-50 {
+  grid-template-columns: 1fr 1fr;
+}
+
+.resume-section-items-two-col.ratio-60-40 {
+  grid-template-columns: 1.5fr 1fr;
+}
+
+.resume-section-items-two-col.ratio-40-60 {
+  grid-template-columns: 1fr 1.5fr;
+}
+
+/* L2 Experience Card */
+.resume-card {
+  margin-bottom: var(--r-card-gap, 7px);
+}
+
+.resume-card:last-child {
+  margin-bottom: 0;
+}
+
+.resume-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 2px;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.resume-card-title {
+  font-size: var(--r-card-size, 10pt);
+  font-weight: 700;
+  color: var(--r-accent, #111111);
+  line-height: 1.38;
+}
+
+.resume-card-period {
+  font-size: 9.2pt;
+  font-weight: 400;
+  color: #666666;
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.38;
+}
+
+/* L1 Atom Blocks */
+.resume-atom {
+  margin-bottom: var(--r-item-gap, 2.5px);
+  break-inside: avoid;
+  page-break-inside: avoid;
+  color: #1f1f1f;
+}
+
+.resume-atom:last-child {
+  margin-bottom: 0;
+}
+
+.resume-atom strong,
+.resume-atom b {
+  font-weight: 700;
+  color: #111111;
+}
+
+.resume-atom a {
+  color: var(--r-accent, #111111);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.resume-atom .hl {
+  font-weight: 700;
+  color: var(--r-accent, #111111);
+  background: rgba(30, 58, 95, 0.09);
+  padding: 0 3px;
+  border-radius: 2px;
+}
+
+.resume-atom-sublabel {
+  font-weight: 700;
+  color: var(--r-accent, #111111);
+  margin-top: 3px;
+  margin-bottom: 1.5px;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.resume-atom-summary {
+  margin-top: 1px;
+  margin-bottom: 2px;
+}
+
+.resume-atom-ordered {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding-left: 1px;
+}
+
+.resume-atom-marker {
+  flex-shrink: 0;
+  min-width: 14px;
+  font-weight: 500;
+  color: #222222;
+  user-select: none;
+}
+
+.resume-atom-disc {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding-left: 4px;
+}
+
+.resume-atom-disc-dot {
+  flex-shrink: 0;
+  font-weight: 700;
+  color: var(--r-accent, #111111);
+  user-select: none;
+}
+
+.resume-atom-compact-indented {
+  padding-left: var(--r-compact-indent, 0px);
+}
+
+.resume-atom-lead {
+  font-weight: 700;
+  color: #111111;
+}
+
+/* L1 Two-Column Container Atom */
+.resume-atom-columns {
+  display: grid;
+  column-gap: 14px;
+  align-items: start;
+  margin-top: 2px;
+  margin-bottom: var(--r-item-gap, 2.5px);
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.resume-atom-columns.ratio-50-50 {
+  grid-template-columns: 1fr 1fr;
+}
+
+.resume-atom-columns.ratio-60-40 {
+  grid-template-columns: 1.5fr 1fr;
+}
+
+.resume-atom-columns.ratio-40-60 {
+  grid-template-columns: 1fr 1.5fr;
+}
+
+/* Page Break Dashed Overlay (Screen Only) */
+.page-break-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  pointer-events: none;
+  border-top: 1px dashed rgba(239, 68, 68, 0.55);
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  padding-right: 6px;
+}
+
+.page-break-badge {
+  transform: translateY(-50%);
+  background: rgba(254, 242, 242, 0.92);
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 8px;
+  border-radius: 999px;
+  box-shadow: 0 1px 4px rgba(185, 28, 28, 0.1);
+}
+
+/* ==========================================================================
+   NATIVE VECTOR A4 PDF PRINT RULES (@media print)
+   ========================================================================== */
+
+@media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  html,
+  body,
+  #root {
+    background: #ffffff !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  /* Hide all workbench chrome, sidebars, toolbars, modals, overlays, page break lines */
+  .no-print,
+  .hover-action-bar,
+  .floating-quick-add,
+  .gutter-drag-handle,
+  .page-break-line,
+  .canvas-editor-only {
+    display: none !important;
+  }
+
+  mark.jd-hl {
+    background: transparent !important;
+    border-bottom: none !important;
+    padding: 0 !important;
+  }
+
+  .print-canvas-wrapper {
+    display: block !important;
+    position: static !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    width: auto !important;
+    height: auto !important;
+  }
+
+  .print-zoom-holder {
+    width: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+  }
+
+  .print-zoom-wrapper {
+    transform: none !important;
+    width: auto !important;
+    margin: 0 !important;
+  }
+
+  /* @page dynamically applies exact pagePaddingYMm / pagePaddingXMm on EVERY printed page!
+     So .resume-sheet strips its screen padding & shadow to avoid double margins. */
+  .resume-sheet {
+    width: auto !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: #ffffff !important;
+  }
+
+  .canvas-block-shell,
+  .canvas-block-shell:hover,
+  .canvas-block-shell.is-selected {
+    box-shadow: none !important;
+    background: transparent !important;
+    border-radius: 0 !important;
+  }
+
+  .is-hidden-block {
+    display: none !important;
+  }
+
+  .resume-section-header,
+  .resume-card-header,
+  .resume-atom-sublabel {
+    break-after: avoid !important;
+    page-break-after: avoid !important;
+  }
+
+  .resume-atom,
+  .resume-atom-columns {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+}
