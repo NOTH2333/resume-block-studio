@@ -219,7 +219,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div ref={planMenuRef} className="relative">
           <button
             type="button"
-            className="flex max-w-[165px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold text-slate-800 hover:border-slate-300 hover:bg-slate-100 xl:max-w-[210px]"
+            className="flex max-w-[130px] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold text-slate-800 hover:border-slate-300 hover:bg-slate-100 lg:max-w-[165px] 2xl:max-w-[205px]"
             title={`当前简历方案：${activeResume.name}`}
             aria-label="切换简历方案"
             aria-expanded={menuOpen}
@@ -408,8 +408,8 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Live Pagination Status Pill */}
         {viewMode === 'editor' && (
-          <div
-            className={`flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+            <div
+            className={`flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-1 text-[11px] font-semibold lg:px-2.5 ${
               isOverflowWarning
                 ? 'border-amber-300 bg-amber-50 text-amber-800'
                 : 'border-emerald-200 bg-emerald-50 text-emerald-800'
@@ -419,9 +419,14 @@ export const TopBar: React.FC<TopBarProps> = ({
             <span>{pageMetrics.pageCount} 页</span>
             <span className="opacity-40">·</span>
             <span>
-              {isOverflowWarning
-                ? `超 ${pageMetrics.overflowLines} 行`
-                : `末页 ${pageMetrics.lastPagePercent}%`}
+              {isOverflowWarning ? (
+                `超 ${pageMetrics.overflowLines} 行`
+              ) : (
+                <>
+                  <span className="hidden lg:inline">末页 </span>
+                  {pageMetrics.lastPagePercent}%
+                </>
+              )}
             </span>
           </div>
         )}
@@ -451,7 +456,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   }`}
                 />
               )}
-              <span className="hidden lg:inline">
+              <span className="hidden min-[1360px]:inline">
                 {healthReport.issues.length === 0
                   ? '体检正常'
                   : `${healthReport.issues.length} 项提醒`}
@@ -544,7 +549,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={() => setViewMode(viewMode === 'overview' ? 'editor' : 'overview')}
         >
           <LayoutGrid className="h-3.5 w-3.5" />
-          <span className="hidden md:inline">鸟瞰对比</span>
+          <span className="hidden lg:inline">鸟瞰对比</span>
         </button>
 
         {/* Feature 2: JD Radar Quick Access */}
@@ -620,7 +625,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             ) : (
               <Cloud className="h-3.5 w-3.5 text-blue-600" />
             )}
-            <span className="hidden max-w-[130px] truncate lg:inline">
+            <span className="hidden max-w-[120px] truncate xl:inline">
               {localFileStatus === 'saving'
                 ? '落盘中...'
                 : localFileStatus === 'synced' && localFileName
@@ -655,12 +660,12 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
 
-        {/* Desktop direct buttons (hidden on < xl, available inside More menu) */}
+        {/* Desktop direct buttons (shown at >= 1400px, always available inside More menu on narrower viewports) */}
         {viewMode === 'editor' && (
           <>
             <button
               type="button"
-              className={`hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-xs font-medium transition xl:inline-flex ${
+              className={`hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-xs font-medium transition min-[1400px]:inline-flex ${
                 multiSelectMode
                   ? 'border-blue-600 bg-blue-600 text-white'
                   : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
@@ -675,7 +680,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
             <button
               type="button"
-              className="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:border-blue-300 hover:text-blue-700 xl:inline-flex"
+              className="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 hover:border-blue-300 hover:text-blue-700 min-[1400px]:inline-flex"
               title="粘贴飞书或 Markdown 文本一键拆解为积木"
               aria-label="飞书或文本导入"
               onClick={onOpenSmartImport}
@@ -708,7 +713,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
             <button
               type="button"
-              className={`hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-xs font-medium transition xl:inline-flex ${
+              className={`hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1.5 text-xs font-medium transition min-[1400px]:inline-flex ${
                 printPreviewMode
                   ? 'border-slate-900 bg-slate-900 text-white'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
