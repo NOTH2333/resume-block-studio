@@ -16,20 +16,25 @@ import type {
   JdAiConfig,
   JdAnalysisResult,
   LibraryCategory,
+  LibraryFilterState,
   LocalFileSyncStatus,
   PageMetrics,
   ResumeDocument,
   ResumeStyleConfig,
   SectionBlock,
+  WebResumeExportConfig,
   WorkbenchPersistedData,
   WorkspaceViewMode,
   ZoomMode,
 } from '../types/resume';
 import {
   SCHEMA_VERSION,
+  createBlankHeader,
   createInitialLibraryItems,
   createInitialSeedState,
+  createStarterResume,
   hydrateVariantMetadata,
+  type StarterTemplateKind,
 } from '../data/seedData';
 import {
   cloneAnyBlock,
@@ -38,7 +43,12 @@ import {
   cloneSectionBlock,
   createId,
 } from '../utils/id';
-import { clonePlain, snapshotState, type PersistedSnapshot } from '../utils/clonePlain';
+import {
+  clonePlain,
+  snapshotState,
+  type PersistedSnapshot,
+  type ResumeUndoEntry,
+} from '../utils/clonePlain';
 import { STYLE_PRESETS, analyzeSlimmingSuggestions } from '../utils/pagination';
 import type { ParsedImportResult } from '../utils/textImporter';
 import { analyzeJdMatch, buildAutoAssembledResume } from '../utils/jdMatcher';
@@ -60,8 +70,16 @@ import {
   DEFAULT_GITHUB_CONFIG,
   computeContentHash,
   loadGitHubConfig,
+  loadGitHubTokenSecure,
+  pullFromGitHubVault,
+  pushToGitHubVault,
   saveGitHubConfig,
 } from '../utils/githubSync';
+import {
+  getDesktopApi,
+  type DesktopBackupEntry,
+  type DesktopUpdaterStatus,
+} from '../utils/desktopBridge';
 
 const STORAGE_KEY = 'resume_block_studio_data_v1';
 const AI_CONFIG_KEY = 'resume_block_studio_jd_ai_v1';
@@ -129,6 +147,12 @@ function loadFromStorage(): WorkbenchPersistedData {
       libraryItems: parsed.libraryItems,
       globalHeader: parsed.globalHeader || seed.globalHeader,
       applications: Array.isArray(parsed.applications) ? parsed.applications : [],
+      jdTitle: parsed.jdTitle || '',
+      jdText: parsed.jdText || '',
+      jdCustomKeywords: Array.isArray(parsed.jdCustomKeywords) ? parsed.jdCustomKeywords : [],
+      jdRemovedKeywords: Array.isArray(parsed.jdRemovedKeywords) ? parsed.jdRemovedKeywords : [],
+      webExportConfig: parsed.webExportConfig,
+      onboardingDone: parsed.onboardingDone,
     };
     const hydrated = hydrateVariantMetadata(data);
     pruneOrphanLocalDrafts(hydrated.resumes, hydrated.libraryItems);
@@ -140,8 +164,20 @@ function loadFromStorage(): WorkbenchPersistedData {
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let diskWriteTimer: ReturnType<typeof setTimeout> | null = null;
+let autoCloudPushTimer: ReturnType<typeof setTimeout> | null = null;
 let lastQuotaWarnAt = 0;
 let activeDiskFileHandle: NativeFileSystemFileHandle | null = null;
+
+export const DEFAULT_LIBRARY_FILTERS: LibraryFilterState = {
+  query: '',
+  levelFilter: 'ALL',
+  categoryFilter: 'ALL',
+  tagFilter: 'ALL',
+  sourceFilter: 'all',
+  sortBy: 'recent',
+  viewLayout: 'table',
+  collapseVariants: true,
+};
 
 function pruneOrphanLocalDrafts(resumes: ResumeDocument[], libraryItems: AnyBlock[]) {
   const validLibIds = new Set(libraryItems.map((i) => i.id));
@@ -198,18 +234,40 @@ function scheduleSave(
     onDiskSaving?: () => void;
     onDiskSaved?: (ts: number) => void;
     onDiskError?: (msg: string) => void;
+    onTriggerAutoCloudSync?: () => void;
   }
 ) {
   if (typeof window === 'undefined') return;
+  const desktop = getDesktopApi();
   if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
+  saveTimer = setTimeout(async () => {
     const jsonText = buildSerializedPayload(state);
     callbacks?.onHashComputed?.(computeContentHash(jsonText));
 
-    // Layer 1A: IndexedDB hot cache (large capacity)
+    // Desktop Mode: Primary atomic write directly to user's Windows hard disk + rolling 20 backups
+    if (desktop) {
+      callbacks?.onDiskSaving?.();
+      const res = await desktop.saveDataAtomic(jsonText);
+      if (res.ok) {
+        callbacks?.onDiskSaved?.(res.savedAt || Date.now());
+      } else {
+        callbacks?.onDiskError?.(res.error || '本机原子保存失败');
+      }
+      // Keep IndexedDB hot copy as secondary safety net
+      void saveHotCacheToIdb(jsonText);
+      try {
+        window.localStorage.setItem(STORAGE_KEY, jsonText);
+      } catch {
+        // Desktop disk already succeeded — never nag about localStorage quota
+      }
+      callbacks?.onTriggerAutoCloudSync?.();
+      return;
+    }
+
+    // Web Mode Layer 1A: IndexedDB hot cache (large capacity)
     void saveHotCacheToIdb(jsonText);
 
-    // Layer 1B: localStorage fallback
+    // Web Mode Layer 1B: localStorage fallback
     try {
       window.localStorage.setItem(STORAGE_KEY, jsonText);
     } catch {
@@ -219,10 +277,11 @@ function scheduleSave(
         callbacks?.onQuotaError?.();
       }
     }
+    callbacks?.onTriggerAutoCloudSync?.();
   }, 300);
 
-  // Layer 2: 500ms debounced direct atomic write to bound local disk file (100% offline)
-  if (activeDiskFileHandle) {
+  // Web Mode Layer 2: 500ms debounced direct atomic write to bound FileSystemFileHandle
+  if (!desktop && activeDiskFileHandle) {
     if (diskWriteTimer) clearTimeout(diskWriteTimer);
     diskWriteTimer = setTimeout(async () => {
       if (!activeDiskFileHandle) return;
@@ -290,9 +349,26 @@ function findAtomInResume(
   return (found as AtomBlock) || null;
 }
 
+export interface ToastNotification {
+  id: number;
+  text: string;
+  tone?: 'info' | 'undo' | 'warn' | 'error';
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+export interface CorruptRecoveryState {
+  open: boolean;
+  dataPath: string;
+  corruptedPath?: string;
+  error?: string;
+  backups: DesktopBackupEntry[];
+}
+
 export interface WorkbenchState extends PersistedSnapshot {
-  past: PersistedSnapshot[];
-  future: PersistedSnapshot[];
+  past: ResumeUndoEntry[];
+  future: ResumeUndoEntry[];
+  historyByResume: Record<string, { past: ResumeUndoEntry[]; future: ResumeUndoEntry[] }>;
 
   // UI state (not persisted)
   selection: BlockSelection | null;
@@ -301,22 +377,37 @@ export interface WorkbenchState extends PersistedSnapshot {
   dropIndicator: { targetId: string; position: 'before' | 'after' } | null;
   measuredPageCounts: Record<string, number>;
   inspectorTab: InspectorTab;
+  inspectorTabPinned: boolean;
   viewMode: WorkspaceViewMode;
   zoomMode: ZoomMode;
   zoom: number;
   fitScale: number;
   leftSidebarOpen: boolean;
   rightSidebarOpen: boolean;
+  leftSidebarWidth: number;
+  rightSidebarWidth: number;
   printPreviewMode: boolean;
   privacyMaskMode: boolean;
   multiSelectMode: boolean;
   selectedAtomKeys: string[];
-  toast: { id: number; text: string } | null;
+  copiedBlock: AnyBlock | null;
+  toast: ToastNotification | null;
   pageMetrics: PageMetrics;
+
+  // Library Studio persisted filters & selection
+  libraryFilters: LibraryFilterState;
+  selectedLibraryItemId: string | null;
+
+  // Desktop Startup, Recovery & Auto-Updater state
+  welcomeOpen: boolean;
+  corruptRecovery: CorruptRecoveryState | null;
+  updaterStatus: DesktopUpdaterStatus;
 
   // Feature 2: JD Radar state
   jdTitle: string;
   jdText: string;
+  jdCustomKeywords: string[];
+  jdRemovedKeywords: string[];
   jdTargetPages: 1 | 2;
   jdHeatmapEnabled: boolean;
   jdSortLibrary: boolean;
@@ -324,15 +415,27 @@ export interface WorkbenchState extends PersistedSnapshot {
   jdAiConfig: JdAiConfig;
   lastAssembleExplanation: string[];
 
-  // Batch E: Local Real Disk File + On-Demand GitHub Private Vault Sync
+  // Batch E / Wave 6: Local Real Disk File + GitHub Private Vault Sync
   localFileStatus: LocalFileSyncStatus;
   localFileName: string | null;
+  localFilePath: string | null;
+  localBackupCount: number;
   localFileLastSavedAt: number | null;
   localFileError: string | null;
   ghConfig: GitHubSyncConfig;
   ghDirty: boolean;
+  ghAutoSyncStatus: 'idle' | 'syncing' | 'synced' | 'offline-pending' | 'conflict' | 'error';
+  ghAutoSyncMessage: string | null;
 
   initStorageBootstrap: () => Promise<void>;
+  flushSyncOnBeforeUnload: () => void;
+  restoreDesktopBackup: (backupName: string) => Promise<boolean>;
+  dismissCorruptRecoveryStartFresh: () => void;
+  startFromWelcomeTemplate: (template: StarterTemplateKind) => void;
+  dismissWelcomeUseDemo: () => void;
+  openExistingDesktopDataFile: () => Promise<boolean>;
+  changeDesktopDataDir: () => Promise<boolean>;
+  triggerAutoCloudPush: () => Promise<void>;
   bindLocalFileHandle: (
     handle: NativeFileSystemFileHandle,
     action: 'write_canvas' | 'load_file',
@@ -353,17 +456,41 @@ export interface WorkbenchState extends PersistedSnapshot {
     status: ApplicationStatus;
     jdText?: string;
     notes?: string;
+    nextInterviewAt?: string;
+    archivedPdfPath?: string;
     resumeId?: string;
   }) => void;
   updateApplicationRecord: (
     id: string,
-    patch: Partial<Pick<ApplicationRecord, 'company' | 'role' | 'appliedAt' | 'status' | 'jdText' | 'notes'>>
+    patch: Partial<
+      Pick<
+        ApplicationRecord,
+        | 'company'
+        | 'role'
+        | 'appliedAt'
+        | 'status'
+        | 'jdText'
+        | 'notes'
+        | 'nextInterviewAt'
+        | 'archivedPdfPath'
+        | 'statusHistory'
+      >
+    >
   ) => void;
   deleteApplicationRecord: (id: string) => void;
   cloneApplicationSnapshotToResume: (recordId: string) => void;
 
   // UI Helpers
-  notify: (text: string) => void;
+  notify: (
+    text: string,
+    options?: {
+      tone?: 'info' | 'undo' | 'warn' | 'error';
+      undoable?: boolean;
+      actionLabel?: string;
+      onAction?: () => void;
+      durationMs?: number;
+    }
+  ) => void;
   clearToast: () => void;
   setPageMetrics: (metrics: PageMetrics) => void;
   setSelection: (sel: BlockSelection | null, autoSwitchTab?: boolean) => void;
@@ -378,11 +505,27 @@ export interface WorkbenchState extends PersistedSnapshot {
   toggleLeftSidebar: (force?: boolean) => void;
   toggleRightSidebar: (force?: boolean) => void;
   setSidebars: (left: boolean, right: boolean) => void;
+  setSidebarWidths: (left?: number, right?: number) => void;
   setPrintPreviewMode: (v: boolean) => void;
   togglePrivacyMaskMode: (force?: boolean) => void;
   toggleMultiSelectMode: (force?: boolean) => void;
   toggleAtomMultiSelect: (sectionId: string, cardId: string | undefined, atomId: string) => void;
   clearMultiSelect: () => void;
+  copySelectedBlock: () => void;
+  pasteCopiedBlock: () => void;
+
+  // Library Studio filters & batch operations
+  setLibraryFilters: (patch: Partial<LibraryFilterState>) => void;
+  resetLibraryFilters: () => void;
+  setSelectedLibraryItemId: (id: string | null) => void;
+  batchUpdateLibraryCategory: (ids: string[], categoryId: string | undefined) => void;
+  batchAddLibraryTag: (ids: string[], tag: string) => void;
+  batchRemoveLibraryTag: (ids: string[], tag: string) => void;
+  batchGroupLibraryVariants: (ids: string[]) => void;
+  batchDeleteLibraryItems: (ids: string[]) => void;
+  syncLibraryItemToResumes: (libraryItemId: string, resumeIds: string[]) => number;
+  clearAllDemoContent: () => void;
+  setWebExportConfig: (patch: Partial<WebResumeExportConfig>) => void;
 
   // Undo / Redo
   undo: () => void;
@@ -390,7 +533,7 @@ export interface WorkbenchState extends PersistedSnapshot {
 
   // Resume L4 operations
   selectResume: (id: string) => void;
-  createResume: (name: string) => void;
+  createResume: (name: string, template?: StarterTemplateKind) => void;
   cloneResume: (id: string) => void;
   renameResume: (id: string, name: string) => void;
   deleteResume: (id: string) => void;
@@ -460,6 +603,8 @@ export interface WorkbenchState extends PersistedSnapshot {
 
   // Feature 2: JD Radar & Auto-Assembler
   setJdInput: (patch: { title?: string; text?: string; targetPages?: 1 | 2 }) => void;
+  addJdCustomKeyword: (keyword: string) => void;
+  removeJdKeyword: (keyword: string) => void;
   refreshJdAnalysis: () => void;
   toggleJdHeatmap: (force?: boolean) => void;
   toggleJdSortLibrary: (force?: boolean) => void;
@@ -519,12 +664,12 @@ export interface WorkbenchState extends PersistedSnapshot {
 
   // Library CRUD
   addLibraryItem: (block: AnyBlock) => void;
-  updateLibraryItem: (blockId: string, updated: AnyBlock) => void;
+  updateLibraryItem: (blockId: string, updated: AnyBlock, options?: { silent?: boolean }) => void;
   deleteLibraryItem: (blockId: string) => void;
   duplicateLibraryItem: (blockId: string, variantLabel?: string) => void;
-  addCategory: (name: string, color?: string) => void;
+  addCategory: (name: string, color?: string) => string | undefined;
   renameCategory: (categoryId: string, name: string) => void;
-  deleteCategory: (categoryId: string) => void;
+  deleteCategory: (categoryId: string, migrateToCategoryId?: string) => void;
 
   // Import & Persistence
   importParsedBlocks: (
@@ -545,15 +690,30 @@ const initial: PersistedSnapshot = {
   libraryItems: initialRaw.libraryItems,
   globalHeader: initialRaw.globalHeader,
   applications: initialRaw.applications || [],
+  jdTitle: initialRaw.jdTitle || '',
+  jdText: initialRaw.jdText || '',
+  jdCustomKeywords: initialRaw.jdCustomKeywords || [],
+  jdRemovedKeywords: initialRaw.jdRemovedKeywords || [],
+  webExportConfig: initialRaw.webExportConfig,
+  onboardingDone: initialRaw.onboardingDone,
 };
 
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
+  const scheduleAutoCloudSync = () => {
+    const st = get();
+    if (!st.ghConfig.autoSync || !st.ghConfig.token || !st.ghConfig.owner || !st.ghConfig.repo) {
+      return;
+    }
+    if (autoCloudPushTimer) clearTimeout(autoCloudPushTimer);
+    autoCloudPushTimer = setTimeout(() => {
+      void get().triggerAutoCloudPush();
+    }, 5000);
+  };
+
   const triggerPersist = (snapState: PersistedSnapshot) => {
     scheduleSave(snapState, {
       onQuotaError: () => {
-        get().notify(
-          '⚠️ 浏览器 localStorage 空间已满！已写入 IndexedDB 热缓存，强烈建议绑定本机硬盘文件。'
-        );
+        get().notify('浏览器本地存储空间已满，建议绑定或导出本机 JSON 文件', { tone: 'warn' });
       },
       onHashComputed: (hash) => {
         const cfg = get().ghConfig;
@@ -571,6 +731,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       onDiskError: (msg) => {
         set({ localFileStatus: 'error', localFileError: msg });
       },
+      onTriggerAutoCloudSync: scheduleAutoCloudSync,
     });
   };
   const recomputeJdIfActive = (draft: WorkbenchState) => {
@@ -587,9 +748,38 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     );
   };
 
+  const makeUndoEntry = (
+    state: WorkbenchState,
+    label: string,
+    scope: 'resume' | 'global' = 'resume'
+  ): ResumeUndoEntry | null => {
+    const active = state.resumes.find((r) => r.id === state.activeResumeId) || state.resumes[0];
+    if (!active) return null;
+    return {
+      label,
+      timestamp: Date.now(),
+      resumeId: active.id,
+      resume: clonePlain(active),
+      libraryCategories: clonePlain(state.libraryCategories),
+      libraryItems: clonePlain(state.libraryItems),
+      globalHeader: clonePlain(state.globalHeader),
+      ...(scope === 'global'
+        ? {
+            allResumes: clonePlain(state.resumes),
+            activeResumeId: state.activeResumeId,
+          }
+        : {}),
+    };
+  };
+
   const mutateWithHistory = (
     recipe: (draft: WorkbenchState) => void,
-    options?: { skipHistory?: boolean; coalesceKey?: string }
+    options?: {
+      skipHistory?: boolean;
+      coalesceKey?: string;
+      label?: string;
+      scope?: 'resume' | 'global';
+    }
   ) => {
     set((state) => {
       const now = Date.now();
@@ -610,18 +800,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         lastCoalesceTime = 0;
       }
 
-      const prevSnap = shouldPushHistory ? snapshotState(state) : null;
+      const prevEntry = shouldPushHistory
+        ? makeUndoEntry(state, options?.label || '编辑简历', options?.scope || 'resume')
+        : null;
 
       const next = produce(state, (draft) => {
         recipe(draft);
         const active = draft.resumes.find((r) => r.id === draft.activeResumeId);
         if (active) active.updatedAt = now;
-        if (prevSnap) {
-          draft.past.push(prevSnap);
-          if (draft.past.length > MAX_HISTORY) {
-            draft.past.shift();
+        if (prevEntry) {
+          const stackKey = draft.activeResumeId;
+          const bucket = draft.historyByResume[stackKey] || { past: [], future: [] };
+          bucket.past.push(prevEntry);
+          if (bucket.past.length > MAX_HISTORY) {
+            bucket.past.shift();
           }
-          draft.future = [];
+          bucket.future = [];
+          draft.historyByResume[stackKey] = bucket;
+          draft.past = bucket.past;
+          draft.future = bucket.future;
         }
         recomputeJdIfActive(draft);
       });
@@ -638,22 +835,27 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     ...initial,
     past: [],
     future: [],
+    historyByResume: {},
     selection: null,
     hoveredBlockId: null,
     highlightedBlockId: null,
     dropIndicator: null,
     measuredPageCounts: {},
     inspectorTab: 'global',
+    inspectorTabPinned: false,
     viewMode: 'editor',
     zoomMode: 'fit',
     zoom: 1,
     fitScale: 1,
     leftSidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
     rightSidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+    leftSidebarWidth: 268,
+    rightSidebarWidth: 296,
     printPreviewMode: false,
     privacyMaskMode: false,
     multiSelectMode: false,
     selectedAtomKeys: [],
+    copiedBlock: null,
     toast: null,
     pageMetrics: {
       pageHeightPx: 1123,
@@ -665,8 +867,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       pageBreakOffsetsPx: [],
     },
 
-    jdTitle: '',
-    jdText: '',
+    libraryFilters: { ...DEFAULT_LIBRARY_FILTERS },
+    selectedLibraryItemId: null,
+
+    welcomeOpen: false,
+    corruptRecovery: null,
+    updaterStatus: { state: 'idle' },
+
+    jdTitle: initial.jdTitle || '',
+    jdText: initial.jdText || '',
+    jdCustomKeywords: initial.jdCustomKeywords || [],
+    jdRemovedKeywords: initial.jdRemovedKeywords || [],
     jdTargetPages: 2,
     jdHeatmapEnabled: false,
     jdSortLibrary: false,
@@ -674,15 +885,142 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     jdAiConfig: loadAiConfig(),
     lastAssembleExplanation: [],
 
-    localFileStatus: isFileSystemAccessSupported() ? 'unbound' : 'unsupported',
-    localFileName: null,
+    localFileStatus: getDesktopApi()
+      ? 'synced'
+      : isFileSystemAccessSupported()
+        ? 'unbound'
+        : 'unsupported',
+    localFileName: getDesktopApi() ? 'resume-data.json' : null,
+    localFilePath: null,
+    localBackupCount: 0,
     localFileLastSavedAt: null,
     localFileError: null,
     ghConfig: loadGitHubConfig(),
     ghDirty: false,
+    ghAutoSyncStatus: 'idle',
+    ghAutoSyncMessage: null,
 
     initStorageBootstrap: async () => {
-      // 1. Check if IndexedDB hot cache has data when localStorage had none
+      const desktop = getDesktopApi();
+
+      // Desktop Mode: Direct Windows filesystem + DPAPI secrets + Auto-updater
+      if (desktop) {
+        try {
+          // Subscribe to auto-updater events
+          desktop.onUpdaterStatus((status) => {
+            set({ updaterStatus: status });
+          });
+
+          // Load encrypted secrets from Windows DPAPI safeStorage
+          const [ghToken, aiKey] = await Promise.all([
+            loadGitHubTokenSecure(),
+            desktop.getSecret('jd_ai_api_key'),
+          ]);
+          if (ghToken) {
+            set((s) => ({ ghConfig: { ...s.ghConfig, token: ghToken } }));
+          }
+          if (aiKey) {
+            set((s) => ({ jdAiConfig: { ...s.jdAiConfig, apiKey: aiKey } }));
+          }
+
+          // Load primary disk data file
+          const res = await desktop.loadData();
+          set({
+            localFilePath: res.dataPath,
+            localFileName: res.fileName,
+            localBackupCount: res.backups.length,
+          });
+
+          if (res.status === 'corrupted') {
+            set({
+              localFileStatus: 'error',
+              localFileError: res.error || '数据文件损坏',
+              corruptRecovery: {
+                open: true,
+                dataPath: res.dataPath,
+                corruptedPath: res.corruptedPath,
+                error: res.error,
+                backups: res.backups,
+              },
+            });
+            return;
+          }
+
+          if (res.status === 'ok' && res.content) {
+            get().importBackupJson(res.content);
+            set({
+              localFileStatus: 'synced',
+              localFileLastSavedAt: Date.now(),
+              localFileError: null,
+              onboardingDone: true,
+              welcomeOpen: false,
+            });
+          } else {
+            // File does not exist yet on disk
+            const hasLs = Boolean(window.localStorage.getItem(STORAGE_KEY));
+            if (hasLs) {
+              // Seamlessly migrate existing data onto disk
+              const jsonText = get().exportBackupJson();
+              const saved = await desktop.saveDataAtomic(jsonText, { forceBackup: true });
+              set({
+                localFileStatus: saved.ok ? 'synced' : 'error',
+                localFileLastSavedAt: saved.savedAt || Date.now(),
+                onboardingDone: true,
+              });
+            } else {
+              // Brand-new desktop install: show clean Welcome Wizard!
+              set({ welcomeOpen: true, localFileStatus: 'synced' });
+            }
+          }
+
+          // Recompute JD analysis if persisted JD text exists
+          if (get().jdText.trim()) {
+            get().refreshJdAnalysis();
+          }
+
+          // Check GitHub dirty status & optional Auto-Sync startup pull check
+          const cfg = get().ghConfig;
+          if (cfg.token && cfg.owner && cfg.repo) {
+            const curHash = computeContentHash(get().exportBackupJson());
+            const isDirty = Boolean(cfg.lastSyncedHash && curHash !== cfg.lastSyncedHash);
+            set({ ghDirty: isDirty });
+
+            if (cfg.autoSync && navigator.onLine) {
+              try {
+                const remote = await pullFromGitHubVault(cfg);
+                if (remote.status === 'ok' && remote.sha !== cfg.lastSyncedSha) {
+                  if (!isDirty) {
+                    // Local is clean, silently pull newer remote version (backup first!)
+                    await desktop.createManualBackup(get().exportBackupJson(), 'pre-cloud-pull');
+                    const ok = get().importBackupJson(remote.jsonText);
+                    if (ok) {
+                      const pulledHash = computeContentHash(get().exportBackupJson());
+                      get().markGhSynced(remote.sha, pulledHash, Date.now());
+                      set({ ghAutoSyncStatus: 'synced', ghAutoSyncMessage: '已自动同步云端最新版本' });
+                    }
+                  } else {
+                    set({
+                      ghAutoSyncStatus: 'conflict',
+                      ghAutoSyncMessage: '检测到云端与本机均有改动，请点击云同步处理',
+                    });
+                  }
+                }
+              } catch {
+                // Silent fail on startup offline
+              }
+            }
+          }
+          return;
+        } catch (err) {
+          set({
+            localFileStatus: 'error',
+            localFileError: err instanceof Error ? err.message : '初始化本机文件失败',
+          });
+          return;
+        }
+      }
+
+      // Web Mode fallback
       try {
         const hasLs = Boolean(window.localStorage.getItem(STORAGE_KEY));
         if (!hasLs) {
@@ -695,14 +1033,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         // ignore
       }
 
-      // 2. Check GitHub dirty status against lastSyncedHash
+      if (get().jdText.trim()) {
+        get().refreshJdAnalysis();
+      }
+
       const cfg = get().ghConfig;
       if (cfg.token && cfg.lastSyncedHash) {
         const curHash = computeContentHash(get().exportBackupJson());
         set({ ghDirty: curHash !== cfg.lastSyncedHash });
       }
 
-      // 3. Restore previously bound local FileSystemFileHandle from IndexedDB
       if (!isFileSystemAccessSupported()) {
         set({ localFileStatus: 'unsupported' });
         return;
@@ -725,6 +1065,183 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
           localFileStatus: 'needs-permission',
           localFileName: handle.name,
           localFileError: null,
+        });
+      }
+    },
+
+    flushSyncOnBeforeUnload: () => {
+      const desktop = getDesktopApi();
+      const state = get();
+      if (state.ghConfig.ephemeralMode && desktop) {
+        void desktop.deleteSecret('github_sync_pat');
+      }
+      if (!desktop || state.corruptRecovery?.open) return;
+      try {
+        const jsonText = buildSerializedPayload(state);
+        desktop.saveDataSync(jsonText);
+      } catch {
+        // ignore
+      }
+    },
+
+    restoreDesktopBackup: async (backupName) => {
+      const desktop = getDesktopApi();
+      if (!desktop) return false;
+      const res = await desktop.readBackup(backupName);
+      if (!res.ok || !res.content) {
+        get().notify(res.error || '读取备份失败', { tone: 'error' });
+        return false;
+      }
+      const ok = get().importBackupJson(res.content);
+      if (ok) {
+        await desktop.saveDataAtomic(get().exportBackupJson());
+        set({
+          corruptRecovery: null,
+          localFileStatus: 'synced',
+          localFileError: null,
+          localFileLastSavedAt: Date.now(),
+        });
+        get().notify(`已从备份「${backupName}」完整恢复数据`);
+      }
+      return ok;
+    },
+
+    dismissCorruptRecoveryStartFresh: () => {
+      set({ corruptRecovery: null, welcomeOpen: true });
+    },
+
+    startFromWelcomeTemplate: (template) => {
+      const starter = createStarterResume(
+        template === 'campus'
+          ? '校招简历'
+          : template === 'experienced'
+            ? '社招简历'
+            : template === 'soe'
+              ? '国企网申简历'
+              : '我的简历',
+        template
+      );
+      const nextState = {
+        resumes: [starter],
+        activeResumeId: starter.id,
+        libraryItems: [],
+        globalHeader: clonePlain(starter.header),
+        applications: [],
+        past: [],
+        future: [],
+        historyByResume: {},
+        selection: null,
+        welcomeOpen: false,
+        onboardingDone: true,
+      };
+      set(nextState);
+      triggerPersist(get());
+    },
+
+    dismissWelcomeUseDemo: () => {
+      const seed = createInitialSeedState();
+      set({
+        resumes: seed.resumes,
+        activeResumeId: seed.activeResumeId,
+        libraryCategories: seed.libraryCategories,
+        libraryItems: seed.libraryItems,
+        globalHeader: seed.globalHeader,
+        welcomeOpen: false,
+        onboardingDone: true,
+      });
+      triggerPersist(get());
+    },
+
+    openExistingDesktopDataFile: async () => {
+      const desktop = getDesktopApi();
+      if (!desktop) return false;
+      const res = await desktop.chooseDataFile();
+      if (res.canceled) return false;
+      if (!res.ok || !res.content) {
+        get().notify(res.error || '无法读取所选数据文件', { tone: 'error' });
+        return false;
+      }
+      const ok = get().importBackupJson(res.content);
+      if (ok) {
+        const info = await desktop.getStorageInfo();
+        set({
+          localFileStatus: 'synced',
+          localFilePath: info.dataPath,
+          localFileName: info.fileName,
+          localBackupCount: info.backupCount,
+          localFileLastSavedAt: Date.now(),
+          welcomeOpen: false,
+          onboardingDone: true,
+        });
+        get().notify(`已打开并持续绑定：${info.fileName}`);
+      }
+      return ok;
+    },
+
+    changeDesktopDataDir: async () => {
+      const desktop = getDesktopApi();
+      if (!desktop) return false;
+      const res = await desktop.changeDataDir();
+      if (res.canceled) return false;
+      if (!res.ok) {
+        get().notify(res.error || '切换保存目录失败', { tone: 'error' });
+        return false;
+      }
+      const saved = await desktop.saveDataAtomic(get().exportBackupJson(), { forceBackup: true });
+      const info = await desktop.getStorageInfo();
+      set({
+        localFileStatus: saved.ok ? 'synced' : 'error',
+        localFilePath: info.dataPath,
+        localFileName: info.fileName,
+        localBackupCount: info.backupCount,
+        localFileLastSavedAt: saved.savedAt || Date.now(),
+      });
+      get().notify(`数据已迁移至：${info.dataPath}`);
+      return true;
+    },
+
+    triggerAutoCloudPush: async () => {
+      const st = get();
+      if (!st.ghConfig.autoSync || !st.ghConfig.token || !st.ghConfig.owner || !st.ghConfig.repo) {
+        return;
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        set({ ghAutoSyncStatus: 'offline-pending', ghAutoSyncMessage: '当前离线，连网后自动续传' });
+        return;
+      }
+      const jsonText = st.exportBackupJson();
+      const curHash = computeContentHash(jsonText);
+      if (st.ghConfig.lastSyncedHash && curHash === st.ghConfig.lastSyncedHash) {
+        set({ ghDirty: false, ghAutoSyncStatus: 'synced' });
+        return;
+      }
+      set({ ghAutoSyncStatus: 'syncing', ghAutoSyncMessage: null });
+      try {
+        const res = await pushToGitHubVault(
+          st.ghConfig,
+          jsonText,
+          `chore: auto-sync workbench (${new Date().toLocaleString('zh-CN')})`
+        );
+        if (res.status === 'conflict') {
+          set({
+            ghAutoSyncStatus: 'conflict',
+            ghAutoSyncMessage: '检测到其他设备已更新云端，请点击云同步解决冲突',
+          });
+          return;
+        }
+        if (res.status === 'error') {
+          set({
+            ghAutoSyncStatus: 'error',
+            ghAutoSyncMessage: res.message,
+          });
+          return;
+        }
+        get().markGhSynced(res.sha, curHash, Date.now());
+        set({ ghAutoSyncStatus: 'synced', ghAutoSyncMessage: null });
+      } catch (err) {
+        set({
+          ghAutoSyncStatus: 'error',
+          ghAutoSyncMessage: err instanceof Error ? err.message : '自动同步失败',
         });
       }
     },
@@ -796,6 +1313,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     },
 
     flushToLocalFileNow: async () => {
+      const desktop = getDesktopApi();
+      if (desktop) {
+        set({ localFileStatus: 'saving' });
+        const jsonText = get().exportBackupJson();
+        const res = await desktop.saveDataAtomic(jsonText, { forceBackup: true });
+        if (res.ok) {
+          const info = await desktop.getStorageInfo();
+          set({
+            localFileStatus: 'synced',
+            localFileLastSavedAt: res.savedAt || Date.now(),
+            localBackupCount: info.backupCount,
+            localFileError: null,
+          });
+          return true;
+        }
+        set({ localFileStatus: 'error', localFileError: res.error || '保存失败' });
+        return false;
+      }
       if (!activeDiskFileHandle) return false;
       try {
         const perm = await queryHandlePermission(activeDiskFileHandle, 'readwrite');
@@ -853,28 +1388,45 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       }),
 
     clearSessionAndBurnData: async () => {
+      const desktop = getDesktopApi();
       activeDiskFileHandle = null;
       await wipeAllStudioBrowserData();
-      const seed = createInitialSeedState();
+      if (desktop) {
+        await desktop.clearAllSecrets();
+      }
+      const blank = createStarterResume('我的简历', 'blank');
       set({
-        resumes: seed.resumes,
-        activeResumeId: seed.activeResumeId,
-        libraryCategories: seed.libraryCategories,
-        libraryItems: seed.libraryItems,
-        globalHeader: seed.globalHeader,
+        resumes: [blank],
+        activeResumeId: blank.id,
+        libraryItems: [],
+        globalHeader: clonePlain(blank.header),
         applications: [],
+        jdTitle: '',
+        jdText: '',
+        jdAnalysis: null,
+        jdCustomKeywords: [],
+        jdRemovedKeywords: [],
         past: [],
         future: [],
+        historyByResume: {},
         selection: null,
         hoveredBlockId: null,
-        localFileStatus: isFileSystemAccessSupported() ? 'unbound' : 'unsupported',
-        localFileName: null,
+        welcomeOpen: true,
+        onboardingDone: false,
+        localFileStatus: desktop
+          ? 'synced'
+          : isFileSystemAccessSupported()
+            ? 'unbound'
+            : 'unsupported',
+        localFileName: desktop ? get().localFileName : null,
         localFileLastSavedAt: null,
         localFileError: null,
         ghConfig: { ...DEFAULT_GITHUB_CONFIG },
         ghDirty: false,
+        ghAutoSyncStatus: 'idle',
+        ghAutoSyncMessage: null,
       });
-      get().notify('🔥 已彻底清除本机浏览器缓存、简历数据与 GitHub Token，可放心关闭页面');
+      get().notify('已清除本机登录凭据与临时缓存，进入干净欢迎页');
     },
 
     // ============ Batch F: Immutable Application Tracker ============
@@ -884,35 +1436,86 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         state.resumes.find((r) => r.id === (input.resumeId || state.activeResumeId)) ||
         state.resumes[0];
       if (!targetResume) return;
+      const nowStamp = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const localDate = `${nowStamp.getFullYear()}-${pad(nowStamp.getMonth() + 1)}-${pad(
+        nowStamp.getDate()
+      )}`;
+      const localDateTime = `${localDate} ${pad(nowStamp.getHours())}:${pad(
+        nowStamp.getMinutes()
+      )}`;
       const record: ApplicationRecord = {
         id: createId('app'),
         company: input.company.trim() || '未命名公司',
         role: input.role.trim() || '目标岗位',
-        appliedAt: input.appliedAt || new Date().toISOString().slice(0, 10),
+        appliedAt: input.appliedAt || localDate,
         status: input.status || 'applied',
         jdText: input.jdText?.trim() || undefined,
         notes: input.notes?.trim() || undefined,
+        nextInterviewAt: input.nextInterviewAt?.trim() || undefined,
+        archivedPdfPath: input.archivedPdfPath || undefined,
+        statusHistory: [{ status: input.status || 'applied', at: localDateTime, note: '创建投递档案' }],
         snapshot: clonePlain(targetResume),
         createdAt: Date.now(),
       };
-      mutateWithHistory((draft) => {
-        draft.applications.unshift(record);
+      set((s) => {
+        const next = produce(s, (draft) => {
+          draft.applications.unshift(record);
+        });
+        triggerPersist(next);
+        return next;
       });
-      get().notify(`已归档投递快照：「${record.company} · ${record.role}」（不可变副本已冻结）`);
+      get().notify(`已归档投递快照：${record.company} · ${record.role}`);
     },
 
     updateApplicationRecord: (id, patch) => {
-      mutateWithHistory((draft) => {
-        const rec = draft.applications.find((a) => a.id === id);
-        if (rec) Object.assign(rec, patch);
+      set((s) => {
+        const next = produce(s, (draft) => {
+          const rec = draft.applications.find((a) => a.id === id);
+          if (!rec) return;
+          if (patch.status && patch.status !== rec.status) {
+            const d = new Date();
+            const pad = (n: number) => String(n).padStart(2, '0');
+            const at = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
+              d.getHours()
+            )}:${pad(d.getMinutes())}`;
+            rec.statusHistory = [
+              ...(rec.statusHistory || []),
+              { status: patch.status, at },
+            ];
+          }
+          Object.assign(rec, patch);
+        });
+        triggerPersist(next);
+        return next;
       });
     },
 
     deleteApplicationRecord: (id) => {
-      mutateWithHistory((draft) => {
-        draft.applications = draft.applications.filter((a) => a.id !== id);
+      const removed = get().applications.find((a) => a.id === id);
+      if (!removed) return;
+      const removedCopy = clonePlain(removed);
+      set((s) => {
+        const next = produce(s, (draft) => {
+          draft.applications = draft.applications.filter((a) => a.id !== id);
+        });
+        triggerPersist(next);
+        return next;
       });
-      get().notify('已删除该投递档案（Ctrl+Z 可撤销）');
+      get().notify(`已删除投递记录「${removedCopy.company}」`, {
+        tone: 'undo',
+        actionLabel: '撤销',
+        durationMs: 8000,
+        onAction: () => {
+          set((s) => {
+            const restored = produce(s, (draft) => {
+              draft.applications.unshift(removedCopy);
+            });
+            triggerPersist(restored);
+            return restored;
+          });
+        },
+      });
     },
 
     cloneApplicationSnapshotToResume: (recordId) => {
@@ -934,14 +1537,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       get().notify(`已从「${rec.company}」投递原件克隆出新编辑方案`);
     },
 
-    notify: (text) => {
-      const id = Date.now();
-      set({ toast: { id, text } });
+    notify: (text, options) => {
+      const id = Date.now() + Math.floor(Math.random() * 100);
+      const tone = options?.tone || (options?.undoable ? 'undo' : 'info');
+      const actionLabel = options?.actionLabel || (options?.undoable ? '撤销' : undefined);
+      const onAction = options?.onAction || (options?.undoable ? () => get().undo() : undefined);
+      const durationMs = options?.durationMs ?? (tone === 'undo' ? 8000 : 3000);
+      set({ toast: { id, text, tone, actionLabel, onAction } });
       setTimeout(() => {
         if (get().toast?.id === id) {
           set({ toast: null });
         }
-      }, 3200);
+      }, durationMs);
     },
 
     clearToast: () => set({ toast: null }),
@@ -954,11 +1561,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
             : { ...s.measuredPageCounts, [s.activeResumeId]: metrics.pageCount },
       })),
 
-    setSelection: (sel, autoSwitchTab = true) =>
+    setSelection: (sel, autoSwitchTab = false) =>
       set((s) => ({
         selection: sel,
         inspectorTab:
-          autoSwitchTab && s.inspectorTab !== 'jd'
+          autoSwitchTab && !s.inspectorTabPinned && s.inspectorTab !== 'jd'
             ? sel
               ? 'block'
               : 'global'
@@ -982,6 +1589,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         const isNarrow = typeof window !== 'undefined' && window.innerWidth < 1024;
         return {
           inspectorTab: tab,
+          inspectorTabPinned: true,
           rightSidebarOpen: true,
           leftSidebarOpen: isNarrow ? false : s.leftSidebarOpen,
         };
@@ -998,7 +1606,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     setZoom: (zoom) =>
       set({
         zoomMode: 'manual',
-        zoom: Math.min(1.25, Math.max(0.5, Number(zoom.toFixed(2)))),
+        zoom: Math.min(1.5, Math.max(0.45, Number(zoom.toFixed(2)))),
       }),
     setFitScale: (scale) => set({ fitScale: scale }),
 
@@ -1027,6 +1635,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         leftSidebarOpen: left,
         rightSidebarOpen: right,
       }),
+
+    setSidebarWidths: (left, right) =>
+      set((s) => ({
+        leftSidebarWidth:
+          left !== undefined ? Math.min(400, Math.max(220, Math.round(left))) : s.leftSidebarWidth,
+        rightSidebarWidth:
+          right !== undefined
+            ? Math.min(420, Math.max(250, Math.round(right)))
+            : s.rightSidebarWidth,
+      })),
 
     setPrintPreviewMode: (v) => set({ printPreviewMode: v, hoveredBlockId: null }),
     togglePrivacyMaskMode: (force) =>
@@ -1058,51 +1676,394 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
 
     clearMultiSelect: () => set({ selectedAtomKeys: [], multiSelectMode: false }),
 
+    copySelectedBlock: () => {
+      const s = get();
+      const sel = s.selection;
+      if (!sel || sel.kind === 'header') return;
+      const active = s.resumes.find((r) => r.id === s.activeResumeId);
+      if (!active) return;
+      let block: AnyBlock | null = null;
+      if (sel.kind === 'L3') {
+        block = active.sections.find((sec) => sec.id === sel.sectionId) || null;
+      } else if (sel.kind === 'L2') {
+        const sec = active.sections.find((x) => x.id === sel.sectionId);
+        block = (sec?.items.find((i) => i.level === 'L2' && i.id === sel.cardId) as CardBlock) || null;
+      } else if (sel.kind === 'L1') {
+        block = findAtomInResume(
+          active,
+          {
+            sectionId: sel.sectionId,
+            cardId: sel.cardId,
+            columnsAtomId: sel.columnsAtomId,
+            colIndex: sel.colIndex,
+          },
+          sel.atomId
+        );
+      }
+      if (!block) return;
+      set({ copiedBlock: cloneAnyBlock(block, { preserveSourceId: true }) });
+      get().notify('已复制当前模块，可在任意简历方案中按 Ctrl+V 粘贴');
+    },
+
+    pasteCopiedBlock: () => {
+      const s = get();
+      if (!s.copiedBlock) return;
+      const copy = cloneAnyBlock(s.copiedBlock, { preserveSourceId: true });
+      mutateWithHistory(
+        (draft) => {
+          const active = getActiveResume(draft);
+          if (!active) return;
+          if (copy.level === 'L3') {
+            active.sections.push(copy);
+            draft.selection = { kind: 'L3', sectionId: copy.id };
+            return;
+          }
+          const selSecId =
+            draft.selection && draft.selection.kind !== 'header'
+              ? draft.selection.sectionId
+              : undefined;
+          let targetSec = selSecId
+            ? active.sections.find((sec) => sec.id === selSecId)
+            : undefined;
+          if (!targetSec) targetSec = active.sections[active.sections.length - 1];
+          if (!targetSec) {
+            targetSec = {
+              id: createId('l3'),
+              level: 'L3',
+              title: '新增板块',
+              layout: 'single',
+              items: [],
+              tags: [],
+            };
+            active.sections.push(targetSec);
+          }
+          if (copy.level === 'L2') {
+            targetSec.items.push(copy);
+            draft.selection = { kind: 'L2', sectionId: targetSec.id, cardId: copy.id };
+            return;
+          }
+          const loc: AtomLocation = {
+            sectionId: targetSec.id,
+            cardId:
+              draft.selection &&
+              (draft.selection.kind === 'L2' || draft.selection.kind === 'L1') &&
+              draft.selection.sectionId === targetSec.id
+                ? draft.selection.cardId
+                : undefined,
+          };
+          const arr = getAtomContainerArray(active, loc);
+          if (!arr) return;
+          arr.push(copy);
+          draft.selection = {
+            kind: 'L1',
+            sectionId: loc.sectionId,
+            cardId: loc.cardId,
+            atomId: copy.id,
+          };
+        },
+        { label: '粘贴模块' }
+      );
+    },
+
+    // ============ Library Studio Filters & Batch Actions ============
+    setLibraryFilters: (patch) =>
+      set((s) => ({ libraryFilters: { ...s.libraryFilters, ...patch } })),
+
+    resetLibraryFilters: () => set({ libraryFilters: { ...DEFAULT_LIBRARY_FILTERS } }),
+
+    setSelectedLibraryItemId: (id) => set({ selectedLibraryItemId: id }),
+
+    batchUpdateLibraryCategory: (ids, categoryId) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      mutateWithHistory(
+        (draft) => {
+          draft.libraryItems.forEach((item) => {
+            if (idSet.has(item.id)) {
+              item.categoryId = categoryId;
+              item.updatedAt = Date.now();
+            }
+          });
+        },
+        { label: '批量修改分类' }
+      );
+      get().notify(`已更新 ${ids.length} 项素材的所属分类`);
+    },
+
+    batchAddLibraryTag: (ids, tag) => {
+      const clean = tag.trim();
+      if (!clean || ids.length === 0) return;
+      const idSet = new Set(ids);
+      mutateWithHistory(
+        (draft) => {
+          draft.libraryItems.forEach((item) => {
+            if (idSet.has(item.id) && !item.tags.includes(clean)) {
+              item.tags.push(clean);
+              item.updatedAt = Date.now();
+            }
+          });
+        },
+        { label: '批量添加标签' }
+      );
+    },
+
+    batchRemoveLibraryTag: (ids, tag) => {
+      const clean = tag.trim();
+      if (!clean || ids.length === 0) return;
+      const idSet = new Set(ids);
+      mutateWithHistory(
+        (draft) => {
+          draft.libraryItems.forEach((item) => {
+            if (idSet.has(item.id)) {
+              item.tags = item.tags.filter((t) => t !== clean);
+              item.updatedAt = Date.now();
+            }
+          });
+        },
+        { label: '批量移除标签' }
+      );
+    },
+
+    batchGroupLibraryVariants: (ids) => {
+      if (ids.length < 2) return;
+      const items = get().libraryItems.filter((i) => ids.includes(i.id));
+      if (items.length < 2) return;
+      const level = items[0].level;
+      if (!items.every((i) => i.level === level)) {
+        get().notify('仅支持将同一层级（同为板块/经历/要点）的素材合并为多版本组', { tone: 'warn' });
+        return;
+      }
+      const groupId = items.find((i) => i.variantGroupId)?.variantGroupId || createId('vg');
+      const idSet = new Set(ids);
+      mutateWithHistory(
+        (draft) => {
+          draft.libraryItems.forEach((item, idx) => {
+            if (idSet.has(item.id)) {
+              item.variantGroupId = groupId;
+              if (!item.variantLabel) item.variantLabel = `版本 ${idx + 1}`;
+              item.updatedAt = Date.now();
+            }
+          });
+        },
+        { label: '合并为多版本组' }
+      );
+      get().notify(`已将 ${items.length} 项合并为同一经历的多版本组`);
+    },
+
+    batchDeleteLibraryItems: (ids) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      mutateWithHistory(
+        (draft) => {
+          draft.libraryItems = draft.libraryItems.filter((b) => !idSet.has(b.id));
+          if (draft.selectedLibraryItemId && idSet.has(draft.selectedLibraryItemId)) {
+            draft.selectedLibraryItemId = null;
+          }
+          pruneOrphanLocalDrafts(draft.resumes, draft.libraryItems);
+        },
+        { label: `删除 ${ids.length} 项素材` }
+      );
+      get().notify(`已删除 ${ids.length} 项素材`, { undoable: true });
+    },
+
+    syncLibraryItemToResumes: (libraryItemId, resumeIds) => {
+      const master = get().libraryItems.find((b) => b.id === libraryItemId);
+      if (!master || resumeIds.length === 0) return 0;
+      const targetSet = new Set(resumeIds);
+      let updatedCount = 0;
+      mutateWithHistory(
+        (draft) => {
+          draft.resumes.forEach((r) => {
+            if (!targetSet.has(r.id)) return;
+            r.sections = r.sections.map((sec) => {
+              if (master.level === 'L3' && sec.sourceLibraryId === master.id) {
+                updatedCount += 1;
+                const rep = cloneSectionBlock(master, { setSourceFromId: true });
+                rep.id = sec.id;
+                return rep;
+              }
+              sec.items = sec.items.map((item) => {
+                if (master.level === 'L2' && item.level === 'L2' && item.sourceLibraryId === master.id) {
+                  updatedCount += 1;
+                  const rep = cloneCardBlock(master, { setSourceFromId: true });
+                  rep.id = item.id;
+                  return rep;
+                }
+                if (master.level === 'L1' && item.level === 'L1' && item.sourceLibraryId === master.id) {
+                  updatedCount += 1;
+                  const rep = cloneAtomBlock(master, { setSourceFromId: true });
+                  rep.id = item.id;
+                  return rep;
+                }
+                if (item.level === 'L2' && master.level === 'L1') {
+                  item.children = item.children.map((ch) => {
+                    if (ch.sourceLibraryId === master.id) {
+                      updatedCount += 1;
+                      const rep = cloneAtomBlock(master, { setSourceFromId: true });
+                      rep.id = ch.id;
+                      return rep;
+                    }
+                    return ch;
+                  });
+                }
+                return item;
+              });
+              return sec;
+            });
+          });
+        },
+        { label: '同步素材至选中方案', scope: 'global' }
+      );
+      if (updatedCount > 0) {
+        get().notify(`已同步更新 ${updatedCount} 处引用`, { undoable: true });
+      }
+      return updatedCount;
+    },
+
+    clearAllDemoContent: () => {
+      mutateWithHistory(
+        (draft) => {
+          draft.libraryItems = draft.libraryItems.filter((item) => !item.isDemo && !item.id.startsWith('demo_'));
+          const nonDemoResumes = draft.resumes.filter((r) => !r.isDemo && !r.id.startsWith('demo_'));
+          if (nonDemoResumes.length > 0) {
+            draft.resumes = nonDemoResumes;
+          } else {
+            const fresh = createStarterResume('我的简历', 'blank');
+            draft.resumes = [fresh];
+            draft.globalHeader = clonePlain(fresh.header);
+          }
+          if (!draft.resumes.some((r) => r.id === draft.activeResumeId)) {
+            draft.activeResumeId = draft.resumes[0].id;
+          }
+          draft.selection = null;
+          draft.selectedLibraryItemId = null;
+        },
+        { label: '清除演示示例', scope: 'global' }
+      );
+      get().notify('已清除全部演示示例内容', { undoable: true });
+    },
+
+    setWebExportConfig: (patch) => {
+      set((s) => {
+        const next = {
+          ...s,
+          webExportConfig: { ...(s.webExportConfig || {}), ...patch },
+        };
+        triggerPersist(next);
+        return next;
+      });
+    },
+
     undo: () => {
       const state = get();
-      if (state.past.length === 0) return;
+      const stackKey = state.activeResumeId;
+      const bucket = state.historyByResume[stackKey] || { past: [], future: [] };
+      if (bucket.past.length === 0) return;
       lastCoalesceKey = null;
-      const previous = clonePlain(state.past[state.past.length - 1]);
-      const currentSnap = snapshotState(state);
+      const entry = clonePlain(bucket.past[bucket.past.length - 1]);
+      const currentEntry = makeUndoEntry(
+        state,
+        entry.label,
+        entry.allResumes ? 'global' : 'resume'
+      );
+
+      const nextResumes = entry.allResumes
+        ? entry.allResumes
+        : state.resumes.map((r) => (r.id === entry.resumeId ? entry.resume : r));
+      const nextActiveId =
+        entry.activeResumeId && nextResumes.some((r) => r.id === entry.activeResumeId)
+          ? entry.activeResumeId
+          : state.activeResumeId;
+
+      const nextPast = bucket.past.slice(0, -1);
+      const nextFuture = currentEntry
+        ? [currentEntry, ...bucket.future].slice(0, MAX_HISTORY)
+        : bucket.future;
+
+      const nextHistoryByResume = {
+        ...state.historyByResume,
+        [stackKey]: { past: nextPast, future: nextFuture },
+      };
+      const activeBucket = nextHistoryByResume[nextActiveId] || { past: [], future: [] };
+
       const nextState = {
         ...state,
-        ...previous,
-        past: state.past.slice(0, -1),
-        future: [currentSnap, ...state.future].slice(0, MAX_HISTORY),
+        resumes: nextResumes,
+        activeResumeId: nextActiveId,
+        libraryCategories: entry.libraryCategories || state.libraryCategories,
+        libraryItems: entry.libraryItems || state.libraryItems,
+        globalHeader: entry.globalHeader || state.globalHeader,
+        historyByResume: nextHistoryByResume,
+        past: activeBucket.past,
+        future: activeBucket.future,
         selection: null,
       };
       set(nextState);
       if (state.jdText.trim()) get().refreshJdAnalysis();
       triggerPersist(nextState);
-      get().notify('已撤销上一步操作');
+      get().notify(`已撤销：${entry.label}`);
     },
 
     redo: () => {
       const state = get();
-      if (state.future.length === 0) return;
+      const stackKey = state.activeResumeId;
+      const bucket = state.historyByResume[stackKey] || { past: [], future: [] };
+      if (bucket.future.length === 0) return;
       lastCoalesceKey = null;
-      const nextSnap = clonePlain(state.future[0]);
-      const currentSnap = snapshotState(state);
+      const entry = clonePlain(bucket.future[0]);
+      const currentEntry = makeUndoEntry(
+        state,
+        entry.label,
+        entry.allResumes ? 'global' : 'resume'
+      );
+
+      const nextResumes = entry.allResumes
+        ? entry.allResumes
+        : state.resumes.map((r) => (r.id === entry.resumeId ? entry.resume : r));
+      const nextActiveId =
+        entry.activeResumeId && nextResumes.some((r) => r.id === entry.activeResumeId)
+          ? entry.activeResumeId
+          : state.activeResumeId;
+
+      const nextPast = currentEntry
+        ? [...bucket.past, currentEntry].slice(-MAX_HISTORY)
+        : bucket.past;
+      const nextFuture = bucket.future.slice(1);
+
+      const nextHistoryByResume = {
+        ...state.historyByResume,
+        [stackKey]: { past: nextPast, future: nextFuture },
+      };
+      const activeBucket = nextHistoryByResume[nextActiveId] || { past: [], future: [] };
+
       const nextState = {
         ...state,
-        ...nextSnap,
-        past: [...state.past, currentSnap].slice(-MAX_HISTORY),
-        future: state.future.slice(1),
+        resumes: nextResumes,
+        activeResumeId: nextActiveId,
+        libraryCategories: entry.libraryCategories || state.libraryCategories,
+        libraryItems: entry.libraryItems || state.libraryItems,
+        globalHeader: entry.globalHeader || state.globalHeader,
+        historyByResume: nextHistoryByResume,
+        past: activeBucket.past,
+        future: activeBucket.future,
         selection: null,
       };
       set(nextState);
       if (state.jdText.trim()) get().refreshJdAnalysis();
       triggerPersist(nextState);
-      get().notify('已重做操作');
+      get().notify(`已重做：${entry.label}`);
     },
 
     // ============ Resume L4 ============
     selectResume: (id) => {
       set((s) => {
         if (!s.resumes.some((r) => r.id === id)) return s;
+        const targetBucket = s.historyByResume[id] || { past: [], future: [] };
         const next = {
           ...s,
           activeResumeId: id,
+          past: targetBucket.past,
+          future: targetBucket.future,
           selection: null,
           hoveredBlockId: null,
           selectedAtomKeys: [],
@@ -1113,40 +2074,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       if (get().jdText.trim()) get().refreshJdAnalysis();
     },
 
-    createResume: (name) => {
-      const cleanName = name.trim() || '新建定制简历';
-      mutateWithHistory((draft) => {
-        const id = createId('resume');
-        draft.resumes.unshift({
-          id,
-          name: cleanName,
-          description: '空白画布，可从左栏拖拽积木自由拼装',
-          updatedAt: Date.now(),
-          header: clonePlain(draft.globalHeader),
-          style: { ...STYLE_PRESETS.v2_compact },
-          sections: [
-            {
-              id: createId('l3'),
-              level: 'L3',
-              title: '实习经历',
-              layout: 'single',
-              items: [],
-              tags: [],
-            },
-            {
-              id: createId('l3'),
-              level: 'L3',
-              title: '技能与荣誉',
-              layout: 'single',
-              items: [],
-              tags: [],
-            },
-          ],
-        });
-        draft.activeResumeId = id;
-        draft.selection = null;
-      });
-      get().notify(`已新建简历方案「${cleanName}」`);
+    createResume: (name, template = 'blank') => {
+      const cleanName = name.trim() || '新建空白简历';
+      mutateWithHistory(
+        (draft) => {
+          const fresh = createStarterResume(cleanName, template);
+          draft.resumes.unshift(fresh);
+          draft.activeResumeId = fresh.id;
+          draft.selection = null;
+        },
+        { label: `新建方案「${cleanName}」`, scope: 'global' }
+      );
     },
 
     cloneResume: (id) => {
@@ -1365,14 +2303,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     },
 
     deleteSection: (sectionId) => {
-      mutateWithHistory((draft) => {
-        const active = getActiveResume(draft);
-        if (!active) return;
-        active.sections = active.sections.filter((s) => s.id !== sectionId);
-        if (draft.selection?.kind !== 'header' && draft.selection?.sectionId === sectionId) {
-          draft.selection = null;
-        }
-      });
+      const secTitle =
+        get()
+          .resumes.find((r) => r.id === get().activeResumeId)
+          ?.sections.find((s) => s.id === sectionId)?.title || '板块';
+      mutateWithHistory(
+        (draft) => {
+          const active = getActiveResume(draft);
+          if (!active) return;
+          active.sections = active.sections.filter((s) => s.id !== sectionId);
+          if (draft.selection?.kind !== 'header' && draft.selection?.sectionId === sectionId) {
+            draft.selection = null;
+          }
+        },
+        { label: `删除板块「${secTitle}」` }
+      );
+      get().notify(`已删除板块「${secTitle}」`, { undoable: true });
     },
 
     duplicateSection: (sectionId) => {
@@ -1458,19 +2404,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     },
 
     deleteCard: (sectionId, cardId) => {
-      mutateWithHistory((draft) => {
-        const active = getActiveResume(draft);
-        const sec = active?.sections.find((s) => s.id === sectionId);
-        if (!sec) return;
-        sec.items = sec.items.filter((i) => i.id !== cardId);
-        if (
-          draft.selection &&
-          (draft.selection.kind === 'L2' || draft.selection.kind === 'L1') &&
-          draft.selection.cardId === cardId
-        ) {
-          draft.selection = null;
-        }
-      });
+      mutateWithHistory(
+        (draft) => {
+          const active = getActiveResume(draft);
+          const sec = active?.sections.find((s) => s.id === sectionId);
+          if (!sec) return;
+          sec.items = sec.items.filter((i) => i.id !== cardId);
+          if (
+            draft.selection &&
+            (draft.selection.kind === 'L2' || draft.selection.kind === 'L1') &&
+            draft.selection.cardId === cardId
+          ) {
+            draft.selection = null;
+          }
+        },
+        { label: '删除经历' }
+      );
+      get().notify('已删除该段经历', { undoable: true });
     },
 
     duplicateCard: (sectionId, cardId) => {
@@ -1562,21 +2512,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     },
 
     ungroupCard: (sectionId, cardId) => {
-      mutateWithHistory((draft) => {
-        const active = getActiveResume(draft);
-        const sec = active?.sections.find((s) => s.id === sectionId);
-        if (!sec) return;
-        const idx = sec.items.findIndex((i) => i.level === 'L2' && i.id === cardId);
-        if (idx === -1) return;
-        const card = sec.items[idx] as CardBlock;
-        const extracted: AtomBlock[] = card.children.map((c) => clonePlain(c));
-        sec.items.splice(idx, 1, ...extracted);
-        draft.selection =
-          extracted.length > 0
-            ? { kind: 'L1', sectionId, atomId: extracted[0].id }
-            : { kind: 'L3', sectionId };
-      });
-      get().notify('已将经历卡拆解为独立 L1 原子积木，可自由跨板块拖拽');
+      mutateWithHistory(
+        (draft) => {
+          const active = getActiveResume(draft);
+          const sec = active?.sections.find((s) => s.id === sectionId);
+          if (!sec) return;
+          const idx = sec.items.findIndex((i) => i.level === 'L2' && i.id === cardId);
+          if (idx === -1) return;
+          const card = sec.items[idx] as CardBlock;
+          const extracted: AtomBlock[] = card.children.map((c) => clonePlain(c));
+          sec.items.splice(idx, 1, ...extracted);
+          draft.selection =
+            extracted.length > 0
+              ? { kind: 'L1', sectionId, atomId: extracted[0].id }
+              : { kind: 'L3', sectionId };
+        },
+        { label: '拆成独立要点' }
+      );
+      get().notify('已拆成独立要点', { undoable: true });
     },
 
     // ============ L1 Atoms ============
@@ -1696,17 +2649,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     },
 
     deleteAtom: (loc, atomId) => {
-      mutateWithHistory((draft) => {
-        const active = getActiveResume(draft);
-        if (!active) return;
-        const arr = getAtomContainerArray(active, loc);
-        if (!arr) return;
-        const idx = arr.findIndex((item) => item.level === 'L1' && item.id === atomId);
-        if (idx !== -1) arr.splice(idx, 1);
-        if (draft.selection?.kind === 'L1' && draft.selection.atomId === atomId) {
-          draft.selection = null;
-        }
-      });
+      mutateWithHistory(
+        (draft) => {
+          const active = getActiveResume(draft);
+          if (!active) return;
+          const arr = getAtomContainerArray(active, loc);
+          if (!arr) return;
+          const idx = arr.findIndex((item) => item.level === 'L1' && item.id === atomId);
+          if (idx !== -1) arr.splice(idx, 1);
+          if (draft.selection?.kind === 'L1' && draft.selection.atomId === atomId) {
+            draft.selection = null;
+          }
+        },
+        { label: '删除要点' }
+      );
+      get().notify('已删除该条要点', { undoable: true });
     },
 
     duplicateAtom: (loc, atomId) => {
@@ -2076,15 +3033,63 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         const active = s.resumes.find((r) => r.id === s.activeResumeId);
         const analysis =
           nextText.trim() && active
-            ? analyzeJdMatch(nextText, active, s.libraryItems)
+            ? analyzeJdMatch(nextText, active, s.libraryItems, {
+                customKeywords: s.jdCustomKeywords,
+                removedKeywords: s.jdRemovedKeywords,
+              })
             : null;
-        return {
+        const next = {
+          ...s,
           jdTitle: nextTitle,
           jdText: nextText,
           jdTargetPages: nextPages,
           jdAnalysis: analysis,
           jdSortLibrary: nextText.trim() ? s.jdSortLibrary : false,
         };
+        triggerPersist(next);
+        return next;
+      });
+    },
+
+    addJdCustomKeyword: (keyword) => {
+      const clean = keyword.trim();
+      if (!clean) return;
+      set((s) => {
+        const custom = s.jdCustomKeywords.includes(clean)
+          ? s.jdCustomKeywords
+          : [...s.jdCustomKeywords, clean];
+        const removed = s.jdRemovedKeywords.filter((k) => k !== clean);
+        const active = s.resumes.find((r) => r.id === s.activeResumeId);
+        const analysis =
+          s.jdText.trim() && active
+            ? analyzeJdMatch(s.jdText, active, s.libraryItems, {
+                customKeywords: custom,
+                removedKeywords: removed,
+              })
+            : null;
+        const next = { ...s, jdCustomKeywords: custom, jdRemovedKeywords: removed, jdAnalysis: analysis };
+        triggerPersist(next);
+        return next;
+      });
+    },
+
+    removeJdKeyword: (keyword) => {
+      set((s) => {
+        const custom = s.jdCustomKeywords.filter((k) => k !== keyword);
+        const removed = s.jdRemovedKeywords.includes(keyword)
+          ? s.jdRemovedKeywords
+          : [...s.jdRemovedKeywords, keyword];
+        const active = s.resumes.find((r) => r.id === s.activeResumeId);
+        const analysis =
+          s.jdText.trim() && active
+            ? analyzeJdMatch(s.jdText, active, s.libraryItems, {
+                customKeywords: custom,
+                removedKeywords: removed,
+              })
+            : null;
+        const next = { ...s, jdCustomKeywords: custom, jdRemovedKeywords: removed, jdAnalysis: analysis };
+        triggerPersist(next);
+        return next;
       });
     },
 
@@ -2095,7 +3100,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         set({ jdAnalysis: null });
         return;
       }
-      set({ jdAnalysis: analyzeJdMatch(s.jdText, active, s.libraryItems) });
+      set({
+        jdAnalysis: analyzeJdMatch(s.jdText, active, s.libraryItems, {
+          customKeywords: s.jdCustomKeywords,
+          removedKeywords: s.jdRemovedKeywords,
+        }),
+      });
     },
 
     toggleJdHeatmap: (force) =>
@@ -2111,8 +3121,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     setJdAiConfig: (patch) =>
       set((s) => {
         const next = { ...s.jdAiConfig, ...patch };
+        const desktop = getDesktopApi();
         try {
-          window.localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(next));
+          if (desktop) {
+            // Store AI API Key securely via Windows DPAPI, never plaintext in localStorage
+            if (patch.apiKey !== undefined) {
+              if (patch.apiKey.trim()) {
+                void desktop.setSecret('jd_ai_api_key', patch.apiKey.trim());
+              } else {
+                void desktop.deleteSecret('jd_ai_api_key');
+              }
+            }
+            window.localStorage.setItem(
+              AI_CONFIG_KEY,
+              JSON.stringify({ ...next, apiKey: '' })
+            );
+          } else {
+            window.localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(next));
+          }
         } catch {
           // ignore
         }
@@ -2578,80 +3604,114 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
 
     // ============ Library CRUD ============
     addLibraryItem: (block) => {
-      mutateWithHistory((draft) => {
-        const clean = cloneAnyBlock(block);
-        clean.sourceLibraryId = undefined;
-        clean.localDrafts = undefined;
-        draft.libraryItems.unshift(clean);
-      });
-      get().notify('已新建积木并存入资产库');
+      const clean = cloneAnyBlock(block);
+      clean.sourceLibraryId = undefined;
+      clean.localDrafts = undefined;
+      clean.isDemo = false;
+      clean.updatedAt = Date.now();
+      mutateWithHistory(
+        (draft) => {
+          draft.libraryItems.unshift(clean);
+          draft.selectedLibraryItemId = clean.id;
+        },
+        { label: '新建素材' }
+      );
     },
 
-    updateLibraryItem: (blockId, updated) => {
-      mutateWithHistory((draft) => {
-        const idx = draft.libraryItems.findIndex((b) => b.id === blockId);
-        if (idx !== -1) {
-          draft.libraryItems[idx] = { ...clonePlain(updated), id: blockId };
-        }
-      });
-      get().notify('已更新积木库内容');
+    updateLibraryItem: (blockId, updated, options) => {
+      mutateWithHistory(
+        (draft) => {
+          const idx = draft.libraryItems.findIndex((b) => b.id === blockId);
+          if (idx !== -1) {
+            draft.libraryItems[idx] = {
+              ...clonePlain(updated),
+              id: blockId,
+              isDemo: false,
+              updatedAt: Date.now(),
+            };
+          }
+        },
+        { label: '编辑素材', coalesceKey: options?.silent ? `lib-edit-${blockId}` : undefined }
+      );
+      if (!options?.silent) {
+        get().notify('已更新素材内容');
+      }
     },
 
     deleteLibraryItem: (blockId) => {
-      mutateWithHistory((draft) => {
-        draft.libraryItems = draft.libraryItems.filter((b) => b.id !== blockId);
-        pruneOrphanLocalDrafts(draft.resumes, draft.libraryItems);
-      });
-      get().notify('已从积木库删除');
+      mutateWithHistory(
+        (draft) => {
+          draft.libraryItems = draft.libraryItems.filter((b) => b.id !== blockId);
+          if (draft.selectedLibraryItemId === blockId) draft.selectedLibraryItemId = null;
+          pruneOrphanLocalDrafts(draft.resumes, draft.libraryItems);
+        },
+        { label: '删除素材' }
+      );
+      get().notify('已从素材库删除', { undoable: true });
     },
 
     duplicateLibraryItem: (blockId, variantLabel) => {
-      mutateWithHistory((draft) => {
-        const idx = draft.libraryItems.findIndex((b) => b.id === blockId);
-        if (idx === -1) return;
-        const original = draft.libraryItems[idx];
-        const groupId = original.variantGroupId || createId('vg');
-        original.variantGroupId = groupId;
+      let newId: string | null = null;
+      mutateWithHistory(
+        (draft) => {
+          const idx = draft.libraryItems.findIndex((b) => b.id === blockId);
+          if (idx === -1) return;
+          const original = draft.libraryItems[idx];
+          const groupId = original.variantGroupId || createId('vg');
+          original.variantGroupId = groupId;
 
-        const copy = cloneAnyBlock(original);
-        copy.variantGroupId = groupId;
-        copy.variantLabel =
-          variantLabel || `${copy.variantLabel || '积木'} · 新变体`;
-        draft.libraryItems.splice(idx + 1, 0, copy);
-      });
-      get().notify('已复制生成同族新变体积木');
+          const copy = cloneAnyBlock(original);
+          copy.variantGroupId = groupId;
+          copy.isDemo = false;
+          copy.updatedAt = Date.now();
+          copy.variantLabel = variantLabel || `${copy.variantLabel || '版本'} · 新版本`;
+          newId = copy.id;
+          draft.libraryItems.splice(idx + 1, 0, copy);
+          draft.selectedLibraryItemId = copy.id;
+        },
+        { label: '新建同组版本' }
+      );
+      if (newId) get().notify('已生成同一经历的新版本');
     },
 
     addCategory: (name, color = '#475569') => {
       const clean = name.trim();
-      if (!clean) return;
-      mutateWithHistory((draft) => {
-        draft.libraryCategories.push({ id: createId('cat'), name: clean, color });
-      });
-      get().notify(`已新建分类「${clean}」`);
+      if (!clean) return undefined;
+      const newId = createId('cat');
+      mutateWithHistory(
+        (draft) => {
+          draft.libraryCategories.push({ id: newId, name: clean, color });
+        },
+        { label: `新建分类「${clean}」` }
+      );
+      return newId;
     },
 
     renameCategory: (categoryId, name) => {
       const clean = name.trim();
       if (!clean) return;
-      mutateWithHistory((draft) => {
-        const cat = draft.libraryCategories.find((c) => c.id === categoryId);
-        if (cat) cat.name = clean;
-      });
+      mutateWithHistory(
+        (draft) => {
+          const cat = draft.libraryCategories.find((c) => c.id === categoryId);
+          if (cat) cat.name = clean;
+        },
+        { label: '重命名分类' }
+      );
     },
 
-    deleteCategory: (categoryId) => {
-      mutateWithHistory((draft) => {
-        draft.libraryCategories = draft.libraryCategories.filter(
-          (c) => c.id !== categoryId
-        );
-        draft.libraryItems.forEach((item) => {
-          if (item.categoryId === categoryId) {
-            item.categoryId = undefined;
-          }
-        });
-      });
-      get().notify('已删除分类（其中积木保留在“全部”）');
+    deleteCategory: (categoryId, migrateToCategoryId) => {
+      mutateWithHistory(
+        (draft) => {
+          draft.libraryCategories = draft.libraryCategories.filter((c) => c.id !== categoryId);
+          draft.libraryItems.forEach((item) => {
+            if (item.categoryId === categoryId) {
+              item.categoryId = migrateToCategoryId || undefined;
+            }
+          });
+        },
+        { label: '删除分类' }
+      );
+      get().notify('已删除分类', { undoable: true });
     },
 
     // ============ Import & Backup ============
@@ -2802,6 +3862,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
           if (Array.isArray(parsed.applications)) {
             draft.applications = parsed.applications;
           }
+          if (typeof parsed.jdTitle === 'string') draft.jdTitle = parsed.jdTitle;
+          if (typeof parsed.jdText === 'string') draft.jdText = parsed.jdText;
+          if (Array.isArray(parsed.jdCustomKeywords)) draft.jdCustomKeywords = parsed.jdCustomKeywords;
+          if (Array.isArray(parsed.jdRemovedKeywords)) draft.jdRemovedKeywords = parsed.jdRemovedKeywords;
+          if (parsed.webExportConfig) draft.webExportConfig = parsed.webExportConfig;
+          if (typeof parsed.onboardingDone === 'boolean') draft.onboardingDone = parsed.onboardingDone;
           hydrateVariantMetadata({
             schemaVersion: SCHEMA_VERSION,
             resumes: draft.resumes,

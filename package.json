@@ -1,21 +1,29 @@
 {
   "name": "resume-block-studio",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "version": "3.0.0",
+  "description": "Resume Block Studio · 模块化简历桌面排版工作台",
+  "author": "Resume Block Studio",
+  "main": "dist-electron/main.cjs",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:electron-main": "tsc -p tsconfig.electron.json",
+    "build:desktop": "node scripts/build-desktop.mjs",
+    "electron:dev": "node scripts/dev-electron.mjs",
+    "dist:win": "node scripts/build-desktop.mjs && npx electron-builder --win",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
+    "docx": "^9.6.1",
+    "electron-updater": "^6.9.0",
     "immer": "^11.2.14",
     "lucide-react": "^1.92.0",
+    "mammoth": "^1.12.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"
@@ -25,8 +33,54 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^41.2.1",
+    "electron-builder": "^26.8.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.4.4"
+  },
+  "build": {
+    "appId": "com.resumeblockstudio.desktop",
+    "productName": "Resume Block Studio",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Resume Block Studio",
+      "artifactName": "ResumeBlockStudio-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "ResumeBlockStudio-Portable-${version}.exe"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "NOTH2333",
+        "repo": "resume-block-studio"
+      }
+    ]
   }
 }

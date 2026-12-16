@@ -168,7 +168,7 @@ function parseTwoLineCardHeader(
   if (
     !clean1 ||
     clean1.length > 68 ||
-    /^[-\d•●▪*]/.test(clean1) ||
+    /^[-\d•●▪*○◆◇➢]/.test(clean1) ||
     /[。；;！!]/.test(clean1) ||
     SUBLABEL_PATTERN.test(clean1) ||
     Boolean(isSectionHeading(line1))
@@ -227,7 +227,7 @@ function tryExtractHeaderPrefix(lines: string[]): {
       isSectionHeading(line) ||
       parseCardHeaderLine(line) ||
       parseTwoLineCardHeader(line, lines[i + 1]) ||
-      /^(\d+[.、)]|[-•●▪*]\s+)/.test(line)
+      /^(\d+[.、)]|[-•●▪*○◆◇➢]\s+)/.test(line)
     ) {
       break;
     }
@@ -290,8 +290,9 @@ function tryExtractHeaderPrefix(lines: string[]): {
 }
 
 /**
- * Parses pasted Feishu / Markdown / plain-text resume snippets into structured L3/L2/L1 blocks.
+ * Parses pasted Markdown / Word (.docx) / plain-text resume snippets into structured L3/L2/L1 blocks.
  * Supports date-first headers, two-line headers, bold/Markdown section titles, and top contact extraction.
+ * Leaves `variantLabel` undefined unless explicitly provided so imported block titles stay clean.
  */
 export function parseTextToBlocks(
   rawText: string,
@@ -299,7 +300,8 @@ export function parseTextToBlocks(
 ): ParsedImportResult {
   const categoryId = options?.categoryId;
   const tags = options?.tags ?? ['导入素材'];
-  const variantLabel = options?.variantLabel || '文本导入';
+  const cleanedVariantLabel = options?.variantLabel?.trim();
+  const variantMeta = cleanedVariantLabel ? { variantLabel: cleanedVariantLabel } : {};
 
   const lines = rawText
     .replace(/\r\n/g, '\n')
@@ -334,7 +336,7 @@ export function parseTextToBlocks(
         items: [],
         categoryId,
         tags: [...tags],
-        variantLabel,
+        ...variantMeta,
       };
       sections.push(currentSection);
       currentCard = null;
@@ -355,7 +357,7 @@ export function parseTextToBlocks(
         children: [],
         categoryId,
         tags: [...tags],
-        variantLabel,
+        ...variantMeta,
       };
       inResultSubgroup = false;
       if (currentSection) {
@@ -380,7 +382,7 @@ export function parseTextToBlocks(
         children: [],
         categoryId,
         tags: [...tags],
-        variantLabel,
+        ...variantMeta,
       };
       inResultSubgroup = false;
       if (currentSection) {
@@ -401,7 +403,7 @@ export function parseTextToBlocks(
         html: markdownInlineToHtml(cleanForSublabel.replace(/[：:]$/, '')),
         categoryId,
         tags: [...tags],
-        variantLabel,
+        ...variantMeta,
       };
       inResultSubgroup = /(结果|成果|亮点)/.test(cleanForSublabel);
       if (currentCard) {
@@ -417,7 +419,7 @@ export function parseTextToBlocks(
 
     // 4. Parse Bullet / Metric / KV / Summary (L1)
     const orderedMatch = line.match(/^(\d+)[.、)]\s*(.+)$/);
-    const discMatch = line.match(/^[-•●▪*]\s+(.+)$/);
+    const discMatch = line.match(/^[-•●▪*○◆◇➢·]\s+(.+)$/);
 
     let atom: AtomBlock;
     if (orderedMatch) {
@@ -431,7 +433,7 @@ export function parseTextToBlocks(
         listStyle: 'ordered',
         categoryId,
         tags: [...tags],
-        variantLabel,
+        ...variantMeta,
       };
     } else if (discMatch) {
       const { lead, bodyHtml } = parseLeadAndBody(discMatch[1]);
@@ -444,7 +446,7 @@ export function parseTextToBlocks(
         listStyle: 'disc',
         categoryId,
         tags: [...tags],
-        variantLabel,
+        ...variantMeta,
       };
     } else {
       const { lead, bodyHtml } = parseLeadAndBody(line);
@@ -458,7 +460,7 @@ export function parseTextToBlocks(
           listStyle: 'compact',
           categoryId,
           tags: [...tags],
-          variantLabel,
+          ...variantMeta,
         };
       } else if (lead && currentCard) {
         atom = {
@@ -470,7 +472,7 @@ export function parseTextToBlocks(
           listStyle: currentCard.presetMode === 'structured_v1' ? 'ordered' : 'compact',
           categoryId,
           tags: [...tags],
-          variantLabel,
+          ...variantMeta,
         };
       } else {
         atom = {
@@ -481,7 +483,7 @@ export function parseTextToBlocks(
           html: bodyHtml,
           categoryId,
           tags: [...tags],
-          variantLabel,
+          ...variantMeta,
         };
       }
     }

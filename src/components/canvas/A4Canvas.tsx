@@ -17,9 +17,9 @@ interface A4CanvasProps {
 }
 
 const FONT_STACKS: Record<ResumeDocument['style']['fontFamily'], string> = {
-  sans: "'Noto Sans SC', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif",
-  yahei: "'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', sans-serif",
-  serif_mix: "'Noto Serif SC', 'Songti SC', 'SimSun', Georgia, serif",
+  sans: "'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Source Han Sans SC', 'Noto Sans SC', sans-serif",
+  yahei: "'Microsoft YaHei', 'Microsoft YaHei UI', 'PingFang SC', sans-serif",
+  serif_mix: "'SimSun', 'STSong', 'Songti SC', 'Noto Serif SC', Georgia, serif",
 };
 
 export const A4Canvas: React.FC<A4CanvasProps> = ({ resume }) => {
@@ -37,10 +37,10 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({ resume }) => {
   const selectedAtomKeys = useWorkbenchStore((s) => s.selectedAtomKeys);
   const groupSelectedAtomsToCard = useWorkbenchStore((s) => s.groupSelectedAtomsToCard);
   const clearMultiSelect = useWorkbenchStore((s) => s.clearMultiSelect);
+  const setZoom = useWorkbenchStore((s) => s.setZoom);
 
   const jdHeatmapEnabled = useWorkbenchStore((s) => s.jdHeatmapEnabled);
   const jdAnalysis = useWorkbenchStore((s) => s.jdAnalysis);
-  const privacyMaskMode = useWorkbenchStore((s) => s.privacyMaskMode);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const probeRef = useRef<HTMLDivElement | null>(null);
@@ -91,7 +91,7 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({ resume }) => {
     styleEl.textContent = `@page { size: A4 portrait; margin: ${resume.style.pagePaddingYMm}mm ${resume.style.pagePaddingXMm}mm; }`;
   }, [resume.style.pagePaddingYMm, resume.style.pagePaddingXMm]);
 
-  // Real unscaled content height measurement (excludes all absolute floating editor chrome!)
+  // Real unscaled content height measurement (excludes all floating chrome AND collapsed hidden blocks!)
   useEffect(() => {
     const contentEl = contentRef.current;
     const probeEl = probeRef.current;
@@ -102,7 +102,11 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({ resume }) => {
       cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         const probeH = probeEl.getBoundingClientRect().height || 1122.5;
-        const innerH = contentEl.offsetHeight;
+        let hiddenCollapsedHeight = 0;
+        contentEl.querySelectorAll<HTMLElement>('[data-hidden-collapsed="true"]').forEach((el) => {
+          hiddenCollapsedHeight += el.offsetHeight + 3;
+        });
+        const innerH = Math.max(0, contentEl.offsetHeight - hiddenCollapsedHeight);
         const metrics = computePageMetrics(probeH, innerH, resume.style);
         setPageMetrics(metrics);
       });
@@ -117,6 +121,22 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({ resume }) => {
       ro.disconnect();
     };
   }, [resume, setPageMetrics]);
+
+  // Smooth Ctrl+Wheel zoom inside canvas
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const st = useWorkbenchStore.getState();
+      const cur = st.zoomMode === 'fit' ? st.fitScale : st.zoom;
+      const delta = e.deltaY < 0 ? 0.08 : -0.08;
+      setZoom(cur + delta);
+    };
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    return () => vp.removeEventListener('wheel', onWheel);
+  }, [setZoom]);
 
   const cssVars = useMemo(
     () =>
@@ -176,7 +196,7 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({ resume }) => {
       {/* Print preview banner */}
       {printPreviewMode && (
         <div className="no-print sticky top-0 z-40 mx-auto mb-4 flex max-w-[210mm] items-center justify-between rounded-lg bg-slate-900 px-4 py-2 text-xs text-white shadow-lg">
-          <span>纯净打印预览模式 · 已彻底移除编辑框、分页虚线与隐藏积木</span>
+          <span>纯净打印预览模式 · 所见即所得，与导出 PDF 完全一致</span>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -186,7 +206,7 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({ resume }) => {
                 void exportResumeToPdf(resume.id);
               }}
             >
-              立即导出矢量 PDF
+              导出矢量 PDF
             </button>
             <button
               type="button"
@@ -202,42 +222,20 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({ resume }) => {
         </div>
       )}
 
-      {/* Privacy Mask Active Banner */}
-      {!printPreviewMode && privacyMaskMode && (
-        <div
-          className="no-print mx-auto mb-3 flex items-center justify-between rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-1.5 text-xs text-amber-950 shadow-2xs"
-          style={{ maxWidth: `${scaledWidthPx}px` }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <span>
-            🕵️ <strong>隐私脱敏模式已开启</strong>（已临时遮罩手机号中间 4 位与邮箱，打印 PDF 同步生效，不修改真实数据）
-          </span>
-          <button
-            type="button"
-            className="rounded bg-amber-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-amber-700"
-            onClick={() => useWorkbenchStore.getState().togglePrivacyMaskMode(false)}
-          >
-            退出脱敏
-          </button>
-        </div>
-      )}
-
       {/* JD Heatmap Active Banner */}
       {!printPreviewMode && jdHeatmapEnabled && jdAnalysis && (
         <div
-          className="no-print mx-auto mb-3 flex items-center justify-between rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-1.5 text-xs text-emerald-900 shadow-2xs"
+          className="no-print mx-auto mb-3 flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50/90 px-3.5 py-1.5 text-xs text-emerald-900"
           style={{ maxWidth: `${scaledWidthPx}px` }}
           onClick={(e) => e.stopPropagation()}
         >
-          <span>
-            🎯 <strong>JD 关键词热力图已开启</strong>（浅绿标注命中词，仅编辑态可见，导出 PDF 自动清除）
-          </span>
+          <span>关键词热力图已开启（仅编辑态显示，导出自动隐藏）</span>
           <button
             type="button"
-            className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700"
+            className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-emerald-700"
             onClick={() => useWorkbenchStore.getState().toggleJdHeatmap(false)}
           >
-            关闭热力图
+            关闭
           </button>
         </div>
       )}
@@ -316,11 +314,11 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({ resume }) => {
                 >
                   <button
                     type="button"
-                    className="inline-flex items-center gap-1.5 rounded-md border border-dashed border-slate-300 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600 transition hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
-                    onClick={() => addSection('新自定义板块')}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-dashed border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
+                    onClick={() => addSection('新板块')}
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    新增一级板块 (L3)
+                    新增板块
                   </button>
                 </div>
               )}
@@ -329,25 +327,23 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({ resume }) => {
         </div>
       </div>
 
-      {/* Floating Multi-Select Grouping Bar */}
-      {!printPreviewMode && (multiSelectMode || selectedAtomKeys.length > 0) && (
+      {/* Floating Multi-Select Grouping Bar — ONLY appears when at least 1 atom is actually checked! */}
+      {!printPreviewMode && multiSelectMode && selectedAtomKeys.length > 0 && (
         <div
-          className="no-print fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-full border border-slate-700 bg-slate-900 px-4 py-2 text-xs text-white shadow-2xl"
+          className="no-print fixed bottom-9 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-full border border-slate-700 bg-slate-900 px-4 py-2 text-xs text-white shadow-2xl"
           onClick={(e) => e.stopPropagation()}
         >
           <span className="inline-flex items-center gap-1.5 font-medium">
             <Layers className="h-3.5 w-3.5 text-sky-400" />
-            多选拼装模式 · 已勾选{' '}
-            <strong className="text-sky-300">{selectedAtomKeys.length}</strong> 块 L1
+            已勾选 <strong className="text-sky-300">{selectedAtomKeys.length}</strong> 条要点
           </span>
           <button
             type="button"
-            disabled={selectedAtomKeys.length === 0}
-            className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-3 py-1 font-medium text-white hover:bg-blue-500 disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-3 py-1 font-medium text-white hover:bg-blue-500"
             onClick={async () => {
               const res = await useDialogStore.getState().groupCard({
                 count: selectedAtomKeys.length,
-                defaultTitle: '核心亮点组合卡',
+                defaultTitle: '新合并经历',
               });
               if (res) {
                 groupSelectedAtomsToCard(res.title, { hideHeader: res.hideHeader });
@@ -355,7 +351,7 @@ export const A4Canvas: React.FC<A4CanvasProps> = ({ resume }) => {
             }}
           >
             <FolderPlus className="h-3.5 w-3.5" />
-            合并为经历卡 (L2)
+            合并为经历
           </button>
           <button
             type="button"

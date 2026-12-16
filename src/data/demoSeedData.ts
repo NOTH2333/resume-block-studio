@@ -9,7 +9,7 @@ import type {
   WorkbenchPersistedData,
 } from '../types/resume';
 import { STYLE_PRESETS } from '../utils/pagination';
-import { cloneAtomBlock, cloneCardBlock, cloneSectionBlock } from '../utils/id';
+import { cloneAtomBlock, cloneCardBlock, cloneSectionBlock, createId } from '../utils/id';
 
 export const SCHEMA_VERSION = 3;
 
@@ -531,6 +531,210 @@ export function hydrateVariantMetadata(data: WorkbenchPersistedData): WorkbenchP
   return data;
 }
 
+export function createBlankHeader(): HeaderBlock {
+  return {
+    name: '',
+    homepageLabel: '个人主页：',
+    homepageUrl: '',
+    showHomepage: false,
+    syncAcrossResumes: false,
+    phone: '',
+    email: '',
+    city: '',
+    targetRole: '',
+    educationTag: '',
+    politicalStatus: '',
+    certificates: '',
+    metaItems: [
+      { id: createId('meta'), text: '求职意向：目标岗位' },
+      { id: createId('meta'), text: '所在城市' },
+      { id: createId('meta'), text: '手机号码' },
+      { id: createId('meta'), text: '联系邮箱' },
+    ],
+  };
+}
+
+export type StarterTemplateKind = 'blank' | 'campus' | 'experienced' | 'soe';
+
+export function createStarterResume(
+  name: string,
+  template: StarterTemplateKind = 'blank'
+): ResumeDocument {
+  const cleanName = name.trim() || '我的简历';
+  const baseHeader = createBlankHeader();
+  if (template === 'campus') {
+    baseHeader.metaItems = [
+      { id: createId('meta'), text: '202X 届本科 / 硕士' },
+      { id: createId('meta'), text: '意向城市' },
+      { id: createId('meta'), text: '手机号码' },
+      { id: createId('meta'), text: '联系邮箱' },
+    ];
+  } else if (template === 'soe') {
+    baseHeader.metaItems = [
+      { id: createId('meta'), text: '政治面貌' },
+      { id: createId('meta'), text: '学历 / 专业' },
+      { id: createId('meta'), text: '手机号码' },
+      { id: createId('meta'), text: '联系邮箱' },
+    ];
+  }
+
+  const sections: SectionBlock[] =
+    template === 'blank'
+      ? [
+          {
+            id: createId('l3'),
+            level: 'L3',
+            title: '教育背景',
+            layout: 'single',
+            items: [],
+            tags: [],
+          },
+          {
+            id: createId('l3'),
+            level: 'L3',
+            title: '实习 / 工作经历',
+            layout: 'single',
+            items: [],
+            tags: [],
+          },
+          {
+            id: createId('l3'),
+            level: 'L3',
+            title: '技能与荣誉',
+            layout: 'single',
+            items: [],
+            tags: [],
+          },
+        ]
+      : template === 'experienced'
+        ? [
+            {
+              id: createId('l3'),
+              level: 'L3',
+              title: '工作经历',
+              layout: 'single',
+              items: [
+                {
+                  id: createId('l2'),
+                  level: 'L2',
+                  org: '公司名称',
+                  role: '岗位名称',
+                  period: '2023.06 – 至今',
+                  presetMode: 'compact_v2',
+                  tags: [],
+                  children: [
+                    {
+                      id: createId('l1'),
+                      level: 'L1',
+                      kind: 'bullet',
+                      lead: '核心职责与成果：',
+                      html: '围绕业务目标推进关键项目落地，补充可量化结果数据。',
+                      listStyle: 'compact',
+                      tags: [],
+                    },
+                  ],
+                },
+              ],
+              tags: [],
+            },
+            {
+              id: createId('l3'),
+              level: 'L3',
+              title: '核心项目',
+              layout: 'single',
+              items: [],
+              tags: [],
+            },
+            {
+              id: createId('l3'),
+              level: 'L3',
+              title: '教育背景',
+              layout: 'single',
+              items: [],
+              tags: [],
+            },
+            {
+              id: createId('l3'),
+              level: 'L3',
+              title: '专业技能',
+              layout: 'single',
+              items: [],
+              tags: [],
+            },
+          ]
+        : [
+            {
+              id: createId('l3'),
+              level: 'L3',
+              title: '教育背景',
+              layout: 'single',
+              items: [
+                {
+                  id: createId('l2'),
+                  level: 'L2',
+                  org: '毕业院校',
+                  role: '专业 · 学历',
+                  period: '202X.09 – 202X.06',
+                  presetMode: 'compact_v2',
+                  tags: [],
+                  children: [
+                    {
+                      id: createId('l1'),
+                      level: 'L1',
+                      kind: 'summary',
+                      html: 'GPA / 排名、主修课程与奖学金荣誉。',
+                      tags: [],
+                    },
+                  ],
+                },
+              ],
+              tags: [],
+            },
+            {
+              id: createId('l3'),
+              level: 'L3',
+              title: template === 'soe' ? '实习与社会实践' : '实习经历',
+              layout: 'single',
+              items: [],
+              tags: [],
+            },
+            {
+              id: createId('l3'),
+              level: 'L3',
+              title: '项目与校园经历',
+              layout: 'single',
+              items: [],
+              tags: [],
+            },
+            {
+              id: createId('l3'),
+              level: 'L3',
+              title: template === 'soe' ? '证书、技能与个人总结' : '技能与荣誉',
+              layout: 'single',
+              items: [],
+              tags: [],
+            },
+          ];
+
+  return {
+    id: createId('resume'),
+    name: cleanName,
+    description:
+      template === 'blank'
+        ? '纯净空白简历方案'
+        : template === 'campus'
+          ? '校招通用结构模板'
+          : template === 'soe'
+            ? '国企 / 政企网申结构模板'
+            : '社招通用结构模板',
+    updatedAt: Date.now(),
+    header: baseHeader,
+    style: { ...STYLE_PRESETS.v2_compact },
+    sections,
+    isDemo: false,
+  };
+}
+
 export function createInitialLibraryItems(): AnyBlock[] {
   const raw: AnyBlock[] = [
     secEducationV1,
@@ -556,6 +760,7 @@ export function createInitialLibraryItems(): AnyBlock[] {
   ];
   return raw.map((item) => {
     const copy = JSON.parse(JSON.stringify(item)) as AnyBlock;
+    copy.isDemo = true;
     return applyDemoVariantMeta(copy);
   });
 }
@@ -660,7 +865,12 @@ function createInitialResumes(): ResumeDocument[] {
     ],
   };
 
-  return [resumeSalesDetailed, resumeCompact1Page, resumePresalesFocus];
+  const resumes = [resumeSalesDetailed, resumeCompact1Page, resumePresalesFocus].map((r) => ({
+    ...r,
+    isDemo: true,
+    header: { ...r.header, syncAcrossResumes: false },
+  }));
+  return resumes;
 }
 
 export function createInitialSeedState(): WorkbenchPersistedData {

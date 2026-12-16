@@ -1,18 +1,21 @@
 import type { GitHubCommitEntry, GitHubSyncConfig } from '../types/resume';
 import { summarizeWorkbenchJson } from './localFileSync';
+import { getDesktopApi } from './desktopBridge';
 
 const GH_META_KEY = 'resume_block_studio_gh_meta_v1';
 const GH_TOKEN_LOCAL_KEY = 'resume_block_studio_gh_token_v1';
 const GH_TOKEN_SESSION_KEY = 'resume_block_studio_gh_token_session_v1';
 const GH_META_SESSION_KEY = 'resume_block_studio_gh_meta_session_v1';
+const DPAPI_GH_TOKEN_KEY = 'github_sync_pat';
 
 export const DEFAULT_GITHUB_CONFIG: GitHubSyncConfig = {
-  owner: 'NOTH2333',
+  owner: '',
   repo: 'resume-studio-vault',
   branch: 'main',
   filePath: 'workbench-data.json',
   token: '',
   ephemeralMode: false,
+  autoSync: false,
 };
 
 /**
@@ -75,32 +78,62 @@ export function loadGitHubConfig(): GitHubSyncConfig {
     }
 
     const metaRaw = window.localStorage.getItem(GH_META_KEY);
-    const localToken = window.localStorage.getItem(GH_TOKEN_LOCAL_KEY) || '';
+    const localToken = getDesktopApi()
+      ? ''
+      : window.localStorage.getItem(GH_TOKEN_LOCAL_KEY) || '';
     const parsed = metaRaw ? (JSON.parse(metaRaw) as Partial<GitHubSyncConfig>) : {};
     return {
       ...DEFAULT_GITHUB_CONFIG,
       ...parsed,
       token: localToken,
       ephemeralMode: Boolean(parsed.ephemeralMode),
+      autoSync: Boolean(parsed.autoSync),
     };
   } catch {
     return { ...DEFAULT_GITHUB_CONFIG };
   }
 }
 
+export async function loadGitHubTokenSecure(): Promise<string> {
+  const desktop = getDesktopApi();
+  if (!desktop) {
+    return (
+      window.sessionStorage.getItem(GH_TOKEN_SESSION_KEY) ||
+      window.localStorage.getItem(GH_TOKEN_LOCAL_KEY) ||
+      ''
+    );
+  }
+  const secret = await desktop.getSecret(DPAPI_GH_TOKEN_KEY);
+  if (secret) return secret;
+  try {
+    const legacy = window.localStorage.getItem(GH_TOKEN_LOCAL_KEY);
+    if (legacy) {
+      await desktop.setSecret(DPAPI_GH_TOKEN_KEY, legacy);
+      window.localStorage.removeItem(GH_TOKEN_LOCAL_KEY);
+      return legacy;
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
 /**
- * Persists GitHub config strictly honoring ephemeralMode:
- * - Normal mode: Token saved ONLY in browser localStorage (never in resume JSON files)
- * - Ephemeral mode: Token + meta saved ONLY in sessionStorage (auto-destroyed when tab closes)
+ * Persists GitHub config strictly honoring ephemeralMode & Windows DPAPI encryption:
+ * - Desktop normal mode: Token encrypted via Windows DPAPI safeStorage (never plaintext!)
+ * - Web normal mode: Token saved ONLY in browser localStorage (never in resume JSON files)
+ * - Ephemeral mode: Token + meta saved ONLY in sessionStorage (auto-destroyed when closed)
  */
 export function saveGitHubConfig(cfg: GitHubSyncConfig): void {
   if (typeof window === 'undefined') return;
+  const desktop = getDesktopApi();
   const metaWithoutToken = {
     owner: cfg.owner.trim(),
     repo: cfg.repo.trim(),
     branch: cfg.branch.trim() || 'main',
     filePath: cfg.filePath.trim() || 'workbench-data.json',
     ephemeralMode: cfg.ephemeralMode,
+    autoSync: Boolean(cfg.autoSync),
     lastSyncedSha: cfg.lastSyncedSha,
     lastSyncedAt: cfg.lastSyncedAt,
     lastSyncedHash: cfg.lastSyncedHash,
@@ -108,16 +141,23 @@ export function saveGitHubConfig(cfg: GitHubSyncConfig): void {
 
   try {
     if (cfg.ephemeralMode) {
-      // Remove any persisted localStorage credentials immediately
       window.localStorage.removeItem(GH_TOKEN_LOCAL_KEY);
       window.localStorage.removeItem(GH_META_KEY);
+      if (desktop) void desktop.deleteSecret(DPAPI_GH_TOKEN_KEY);
       window.sessionStorage.setItem(GH_META_SESSION_KEY, JSON.stringify(metaWithoutToken));
       window.sessionStorage.setItem(GH_TOKEN_SESSION_KEY, cfg.token.trim());
     } else {
       window.sessionStorage.removeItem(GH_META_SESSION_KEY);
       window.sessionStorage.removeItem(GH_TOKEN_SESSION_KEY);
       window.localStorage.setItem(GH_META_KEY, JSON.stringify(metaWithoutToken));
-      if (cfg.token.trim()) {
+      if (desktop) {
+        window.localStorage.removeItem(GH_TOKEN_LOCAL_KEY);
+        if (cfg.token.trim()) {
+          void desktop.setSecret(DPAPI_GH_TOKEN_KEY, cfg.token.trim());
+        } else {
+          void desktop.deleteSecret(DPAPI_GH_TOKEN_KEY);
+        }
+      } else if (cfg.token.trim()) {
         window.localStorage.setItem(GH_TOKEN_LOCAL_KEY, cfg.token.trim());
       } else {
         window.localStorage.removeItem(GH_TOKEN_LOCAL_KEY);

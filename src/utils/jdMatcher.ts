@@ -65,7 +65,16 @@ export const DOMAIN_ONTOLOGY: DomainConcept[] = [
 
   // 8. AI 提效与语言
   { canonical: 'AI工具与AIGC提效', cluster: 'AI提效', synonyms: ['ai', 'aigc', 'llm', '大模型', 'chatgpt', 'claude', 'gemini', 'deepseek', 'coze', 'comfyui', 'prompt', '工作流', '自动化'] },
-  { canonical: '英语与跨文化沟通', cluster: '通用素质', synonyms: ['英语', 'cet-4', 'cet4', '四级', '六级', '英文', '跨文化', '沟通', '抗压', '执行力'] },
+  { canonical: '英语与跨文化沟通', cluster: '通用素质', synonyms: ['英语', 'cet-4', 'cet4', 'cet-6', 'cet6', '四级', '六级', '雅思', '托福', '英文', '跨文化', '沟通', '抗压', '执行力'] },
+
+  // 9. 财会、审计、税务与风控（Wave 5 扩充）
+  { canonical: '财务核算与总账报表', cluster: '财会审计', synonyms: ['总账', '财务报表', '合并报表', '凭证', '结账', '月结', '财务核算', '会计准则', '用友', '金蝶', 'sap'] },
+  { canonical: '审计底稿与内控合规', cluster: '财会审计', synonyms: ['审计', '底稿', '函证', '抽凭', '穿行测试', '内控', '合规', '风控', '尽职调查', 'cpa', '初级会计', '中级会计', 'acca'] },
+  { canonical: '税务筹划与预算分析', cluster: '财会审计', synonyms: ['税务', '报税', '增值税', '所得税', '发票', '预算管理', '经营分析', '财务分析', '现金流'] },
+
+  // 10. 国企、政企综合与通用校招（Wave 5 扩充）
+  { canonical: '公文写作与综合行政', cluster: '政企综合', synonyms: ['公文写作', '材料撰写', '汇报材料', '党建', '会议纪要', '督办', '档案管理', '制度汇编', '行政管理'] },
+  { canonical: '产品研发与项目管理', cluster: '通用校招', synonyms: ['需求分析', 'prd', '原型设计', 'figma', '项目管理', 'pmp', '甘特图', '跨部门协作', '复盘总结', '用户研究'] },
 ];
 
 export const SAMPLE_JDS: Array<{ label: string; title: string; text: string }> = [
@@ -279,8 +288,19 @@ function computeJdConceptWeights(jdText: string): Array<{
     .slice(0, 24);
 }
 
+function termMatchesText(textLower: string, term: string): boolean {
+  const clean = term.trim().toLowerCase();
+  if (!clean) return false;
+  // Pure ASCII / short acronyms must match whole word boundaries (prevents `ai` matching `email`/`detail`)
+  if (/^[a-z0-9.+#/-]+$/i.test(clean)) {
+    const re = new RegExp(`(?<![a-z0-9])${escapeRegExp(clean)}(?![a-z0-9])`, 'i');
+    return re.test(textLower);
+  }
+  return textLower.includes(clean);
+}
+
 function findMatchedSynonymsInText(textLower: string, concept: DomainConcept): string[] {
-  return concept.synonyms.filter((syn) => textLower.includes(syn.toLowerCase()));
+  return concept.synonyms.filter((syn) => termMatchesText(textLower, syn));
 }
 
 /**
@@ -289,7 +309,8 @@ function findMatchedSynonymsInText(textLower: string, concept: DomainConcept): s
 export function analyzeJdMatch(
   jdText: string,
   resume: ResumeDocument,
-  libraryItems: AnyBlock[]
+  libraryItems: AnyBlock[],
+  options?: { customKeywords?: string[]; removedKeywords?: string[] }
 ): JdAnalysisResult {
   const cleanJd = jdText.trim();
   if (!cleanJd) {
@@ -299,11 +320,26 @@ export function analyzeJdMatch(
       highlightTerms: [],
       libraryScores: {},
       canvasBlockScores: {},
-      summaryNote: '粘贴任意岗位 JD 后，立即为你测算匹配度并推荐最佳积木组合。',
+      summaryNote: '粘贴任意岗位 JD 后，立即为你测算关键词覆盖度并推荐素材组合。',
     };
   }
 
-  const jdConcepts = computeJdConceptWeights(cleanJd);
+  const removedSet = new Set((options?.removedKeywords || []).map((k) => k.toLowerCase()));
+  let jdConcepts = computeJdConceptWeights(cleanJd).filter(
+    (c) => !removedSet.has(c.concept.canonical.toLowerCase())
+  );
+
+  for (const rawCustom of options?.customKeywords || []) {
+    const clean = rawCustom.trim();
+    if (!clean || removedSet.has(clean.toLowerCase())) continue;
+    if (jdConcepts.some((c) => c.concept.canonical.toLowerCase() === clean.toLowerCase())) continue;
+    jdConcepts.unshift({
+      concept: { canonical: clean, cluster: '手动补充', synonyms: [clean.toLowerCase()] },
+      weight: 3.5,
+      triggeredSynonyms: [clean],
+    });
+  }
+
   if (jdConcepts.length === 0) {
     return {
       overallScore: 0,
@@ -311,7 +347,7 @@ export function analyzeJdMatch(
       highlightTerms: [],
       libraryScores: {},
       canvasBlockScores: {},
-      summaryNote: '未识别到明显岗位能力关键词，请尝试粘贴更完整的岗位职责与任职要求。',
+      summaryNote: '未识别到明显岗位关键词，可尝试粘贴完整职责要求或手动补充关键词。',
     };
   }
 
@@ -446,7 +482,15 @@ export function applyJdHeatmapToHtml(html: string, terms: string[]): string {
   const filtered = terms.filter((t) => t.trim().length >= 2).slice(0, 45);
   if (filtered.length === 0) return html;
 
-  const pattern = new RegExp(`(${filtered.map(escapeRegExp).join('|')})`, 'gi');
+  const parts = filtered.map((t) => {
+    const escaped = escapeRegExp(t.trim());
+    if (/^[a-z0-9.+#/-]+$/i.test(t.trim())) {
+      return `(?<![a-z0-9])${escaped}(?![a-z0-9])`;
+    }
+    return escaped;
+  });
+
+  const pattern = new RegExp(`(${parts.join('|')})`, 'gi');
   // Split into HTML tags vs text chunks so we never corrupt attributes or tag names
   return html
     .split(/(<[^>]+>)/g)

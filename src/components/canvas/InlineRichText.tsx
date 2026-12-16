@@ -82,7 +82,7 @@ export const InlineRichText: React.FC<InlineRichTextProps> = ({
     // Strip display-only <mark class="jd-hl"> tags if ever present
     const strippedMark = raw.replace(/<\/?mark[^>]*>/gi, '');
     const cleaned = plainTextOnly
-      ? strippedMark.replace(/\s+/g, ' ').trim()
+      ? strippedMark.replace(/\r?\n/g, ' ')
       : sanitizeResumeHtml(strippedMark);
     if (cleaned !== lastCommittedRef.current) {
       lastCommittedRef.current = cleaned;

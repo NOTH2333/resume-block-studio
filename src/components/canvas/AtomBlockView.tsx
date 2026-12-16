@@ -9,12 +9,10 @@ import {
   CheckSquare,
   Copy,
   Eye,
-  EyeOff,
   GripVertical,
   List,
   ListOrdered,
   Minus,
-  Plus,
   Square,
   Trash2,
 } from 'lucide-react';
@@ -23,6 +21,8 @@ import { type AtomLocation, useWorkbenchStore } from '../../store/useWorkbenchSt
 import { makeAtomDragId, makeColumnDropId } from '../../utils/dndTypes';
 import { InlineRichText } from './InlineRichText';
 import { VariantSlotBar } from './VariantSlotBar';
+import { maskSensitiveContact, maskSensitiveHtml } from '../../utils/pdfExport';
+import { stripHtml } from '../../utils/htmlSanitizer';
 
 interface AtomBlockViewProps {
   atom: AtomBlock;
@@ -137,6 +137,7 @@ export const AtomBlockView: React.FC<AtomBlockViewProps> = ({
   const multiSelectMode = useWorkbenchStore((s) => s.multiSelectMode);
   const selectedAtomKeys = useWorkbenchStore((s) => s.selectedAtomKeys);
   const toggleAtomMultiSelect = useWorkbenchStore((s) => s.toggleAtomMultiSelect);
+  const privacyMaskMode = useWorkbenchStore((s) => s.privacyMaskMode);
 
   const dragId = makeAtomDragId(loc, atom.id);
   const dropLinePos = useWorkbenchStore((s) =>
@@ -248,24 +249,30 @@ export const AtomBlockView: React.FC<AtomBlockViewProps> = ({
       );
     }
 
+    const displayLead =
+      privacyMaskMode && atom.lead ? maskSensitiveContact(atom.lead) : atom.lead;
+    const displayHtml = privacyMaskMode ? maskSensitiveHtml(atom.html) : atom.html;
+    const isBodyMasked =
+      privacyMaskMode && (displayLead !== atom.lead || displayHtml !== atom.html);
+
     if (atom.kind === 'summary') {
       return (
         <div className="resume-atom-summary">
-          {atom.lead && (
+          {displayLead && (
             <InlineRichText
-              html={atom.lead}
+              html={displayLead}
               plainTextOnly
-              readOnly={readOnly}
+              readOnly={readOnly || isBodyMasked}
               className="resume-atom-lead"
               placeholder="导语："
               onChange={(val) => updateAtom(loc, atom.id, { lead: val }, `atom:${atom.id}:lead`)}
             />
           )}
           <InlineRichText
-            html={atom.html}
-            readOnly={readOnly}
+            html={displayHtml}
+            readOnly={readOnly || isBodyMasked}
             heatmapTerms={heatmapTerms}
-            placeholder="输入背景概述或核心摘要..."
+            placeholder="输入背景概述或核心摘要…"
             onChange={(val) => updateAtom(loc, atom.id, { html: val }, `atom:${atom.id}:html`)}
           />
         </div>
@@ -274,21 +281,21 @@ export const AtomBlockView: React.FC<AtomBlockViewProps> = ({
 
     const bodyNode = (
       <div className="min-w-0 flex-1">
-        {atom.lead !== undefined && atom.lead !== '' && (
+        {displayLead !== undefined && displayLead !== '' && (
           <InlineRichText
-            html={atom.lead}
+            html={displayLead}
             plainTextOnly
-            readOnly={readOnly}
+            readOnly={readOnly || isBodyMasked}
             className="resume-atom-lead"
             placeholder="加粗导语："
             onChange={(val) => updateAtom(loc, atom.id, { lead: val }, `atom:${atom.id}:lead`)}
           />
         )}
         <InlineRichText
-          html={atom.html}
-          readOnly={readOnly}
+          html={displayHtml}
+          readOnly={readOnly || isBodyMasked}
           heatmapTerms={heatmapTerms}
-          placeholder="点击编辑正文，拖选文字可立即加粗或一键高亮数字..."
+          placeholder="点击直接编辑，拖选文字可加粗或高亮关键数据…"
           onChange={(val) => updateAtom(loc, atom.id, { html: val }, `atom:${atom.id}:html`)}
         />
       </div>
@@ -320,6 +327,35 @@ export const AtomBlockView: React.FC<AtomBlockViewProps> = ({
     return <div className={indentClass}>{bodyNode}</div>;
   };
 
+  if (atom.hidden) {
+    if (readOnly) return null;
+    const previewLabel = (atom.lead || stripHtml(atom.html)).trim().slice(0, 28) || '要点';
+    return (
+      <div
+        data-block-id={atom.id}
+        data-hidden-collapsed="true"
+        className="hidden-block-collapsed-bar canvas-editor-only no-print"
+        onClick={(e) => {
+          e.stopPropagation();
+          setSelection(selectionTarget);
+        }}
+      >
+        <span className="truncate">已隐藏要点：{previewLabel}</span>
+        <button
+          type="button"
+          className="inline-flex shrink-0 items-center gap-1 rounded bg-white px-2 py-0.5 text-[11px] font-medium text-blue-700 shadow-2xs hover:bg-blue-50"
+          onClick={(e) => {
+            e.stopPropagation();
+            updateAtom(loc, atom.id, { hidden: false });
+          }}
+        >
+          <Eye className="h-3 w-3" />
+          恢复
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div
       ref={setNodeRef}
@@ -338,11 +374,22 @@ export const AtomBlockView: React.FC<AtomBlockViewProps> = ({
         }
       }}
       onClick={handleSelect}
+      onContextMenu={(e) => {
+        if (readOnly) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setSelection(selectionTarget);
+        window.dispatchEvent(
+          new CustomEvent('studio-context-menu', {
+            detail: { x: e.clientX, y: e.clientY, selection: selectionTarget, hidden: atom.hidden },
+          })
+        );
+      }}
       className={`canvas-block-shell resume-atom ${isSelected ? 'is-selected' : ''} ${
         isHovered ? 'is-hovered' : ''
       } ${isChromeActive ? 'is-chrome-active' : ''} ${isJdFlashed ? 'is-jd-flashed' : ''} ${
-        atom.hidden ? 'is-hidden-block' : ''
-      } ${isDragging ? 'is-dragging' : ''} ${isOver ? 'is-drop-over' : ''}`}
+        isDragging ? 'is-dragging' : ''
+      } ${isOver ? 'is-drop-over' : ''}`}
     >
       {!readOnly && dropLinePos && (
         <div className={`drop-insertion-line no-print is-${dropLinePos}`} />
@@ -352,13 +399,13 @@ export const AtomBlockView: React.FC<AtomBlockViewProps> = ({
         <button
           type="button"
           className="gutter-drag-handle canvas-editor-only"
-          title="拖拽排序或跨经历卡移动 L1 积木"
-          aria-label="拖拽 L1 积木"
+          title="拖拽排序或跨经历移动要点"
+          aria-label="拖拽要点"
           {...attributes}
           {...listeners}
           onClick={(e) => e.stopPropagation()}
         >
-          <GripVertical className="h-3 w-3" />
+          <GripVertical className="h-3.5 w-3.5" />
         </button>
       )}
 
@@ -367,8 +414,8 @@ export const AtomBlockView: React.FC<AtomBlockViewProps> = ({
         <button
           type="button"
           className="canvas-editor-only absolute -left-5 top-0.5 text-blue-600 hover:text-blue-800"
-          title="勾选以便合并为组合卡 (L2)"
-          aria-label="多选原子积木"
+          title="勾选以便合并为经历卡"
+          aria-label="多选要点"
           onClick={(e) => {
             e.stopPropagation();
             toggleAtomMultiSelect(loc.sectionId, loc.cardId, atom.id);
@@ -382,21 +429,10 @@ export const AtomBlockView: React.FC<AtomBlockViewProps> = ({
         </button>
       )}
 
-      {/* Single-Active Floating Action Bar */}
-      {!readOnly && (
+      {/* Single-Active Floating Action Bar — ONLY mounted for active block (≤ 6 buttons!) */}
+      {isChromeActive && (
         <div className="hover-action-bar" onClick={(e) => e.stopPropagation()}>
           <VariantSlotBar block={atom} selectionTarget={selectionTarget} />
-
-          <button
-            type="button"
-            className="cursor-grab active:cursor-grabbing"
-            title="拖拽排序或跨经历卡移动"
-            aria-label="拖拽移动"
-            {...attributes}
-            {...listeners}
-          >
-            <GripVertical className="h-3 w-3" />
-          </button>
 
           {index > 0 && (
             <button
@@ -405,7 +441,7 @@ export const AtomBlockView: React.FC<AtomBlockViewProps> = ({
               aria-label="上移"
               onClick={() => moveAtom(loc, atom.id, loc, index - 1)}
             >
-              <ArrowUp className="h-3 w-3" />
+              <ArrowUp className="h-3.5 w-3.5" />
             </button>
           )}
           {index < totalCount - 1 && (
@@ -415,77 +451,53 @@ export const AtomBlockView: React.FC<AtomBlockViewProps> = ({
               aria-label="下移"
               onClick={() => moveAtom(loc, atom.id, loc, index + 1)}
             >
-              <ArrowDown className="h-3 w-3" />
+              <ArrowDown className="h-3.5 w-3.5" />
             </button>
           )}
 
           {isBulletOrMetric && (
             <button
               type="button"
-              title="切换列表前缀（1. 编号 / • 圆点 / 无符号紧凑）"
+              title="切换列表前缀（编号 / 圆点 / 紧凑）"
               aria-label="切换列表前缀"
               onClick={cycleListStyle}
             >
               {effectiveListStyle === 'ordered' ? (
-                <ListOrdered className="h-3 w-3" />
+                <ListOrdered className="h-3.5 w-3.5" />
               ) : effectiveListStyle === 'disc' ? (
-                <List className="h-3 w-3" />
+                <List className="h-3.5 w-3.5" />
               ) : (
-                <Minus className="h-3 w-3" />
+                <Minus className="h-3.5 w-3.5" />
               )}
             </button>
           )}
 
-          {canMultiSelect && (
-            <button
-              type="button"
-              title="多选此块用于拼装组合卡 (Ctrl+Click)"
-              aria-label="多选合并"
-              onClick={() => toggleAtomMultiSelect(loc.sectionId, loc.cardId, atom.id)}
-            >
-              <Plus className="h-3 w-3" />
-            </button>
-          )}
-
           <button
             type="button"
-            title="复制此原子块"
+            title="复制一份"
             aria-label="复制"
             onClick={() => duplicateAtom(loc, atom.id)}
           >
-            <Copy className="h-3 w-3" />
+            <Copy className="h-3.5 w-3.5" />
           </button>
 
           <button
             type="button"
-            title={atom.hidden ? '在简历中显示' : '临时隐藏（不删数据，导出不显示）'}
-            aria-label={atom.hidden ? '显示' : '隐藏'}
-            onClick={() => updateAtom(loc, atom.id, { hidden: !atom.hidden })}
-          >
-            {atom.hidden ? (
-              <Eye className="h-3 w-3 text-amber-300" />
-            ) : (
-              <EyeOff className="h-3 w-3" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            title="另存为同族新变体存入积木库"
-            aria-label="另存为新变体"
+            title="存入素材库"
+            aria-label="存入素材库"
             onClick={() => saveSelectionToLibrary(selectionTarget, 'variant')}
           >
-            <BookmarkPlus className="h-3 w-3" />
+            <BookmarkPlus className="h-3.5 w-3.5" />
           </button>
 
           <button
             type="button"
             className="danger"
-            title="删除此积木"
+            title="删除要点（可撤销）"
             aria-label="删除"
             onClick={() => deleteAtom(loc, atom.id)}
           >
-            <Trash2 className="h-3 w-3" />
+            <Trash2 className="h-3.5 w-3.5" />
           </button>
         </div>
       )}

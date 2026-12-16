@@ -1,4 +1,5 @@
 import { useWorkbenchStore } from '../store/useWorkbenchStore';
+import { getDesktopApi } from './desktopBridge';
 
 const PRINT_TIP_SEEN_KEY = 'resume_block_studio_print_tip_seen_v1';
 
@@ -21,28 +22,56 @@ export function markPrintTipSeen(): void {
 }
 
 /**
- * Masks Chinese phone numbers (138****8000) and emails (ab***@domain.com)
- * for display/print without mutating the underlying stored text.
+ * Masks Chinese phone numbers (138****8000), emails (ab***@domain.com),
+ * and WeChat IDs (微信：wx***89) for display/print without mutating stored data.
  */
 export function maskSensitiveContact(text: string): string {
   let out = text.replace(/(1[3-9]\d)\d{4}(\d{4})/g, '$1****$2');
-  out = out.replace(/([a-zA-Z0-9._%+-]{1,2})[a-zA-Z0-9._%+-]*(@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g, '$1***$2');
+  out = out.replace(
+    /([a-zA-Z0-9._%+-]{1,2})[a-zA-Z0-9._%+-]*(@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g,
+    '$1***$2'
+  );
+  out = out.replace(
+    /((?:微信|WeChat|WX)\s*[:：]?\s*)([a-zA-Z0-9_-]{2})[a-zA-Z0-9_-]{3,}([a-zA-Z0-9_-]{2})/gi,
+    '$1$2***$3'
+  );
   return out;
 }
 
 /**
- * Unified native vector PDF export helper used by TopBar, A4Canvas preview, and OverviewCanvas:
- * 1. Switches to target resume & editor view (ensuring @page margins match the target resume)
- * 2. Waits for dynamic @page style injection + document.fonts.ready + 2 animation frames
- * 3. Sets clean PDF filename via document.title (姓名-方案名)
- * 4. Invokes window.print() and cleanly restores document.title afterwards
+ * Masks sensitive contacts inside HTML strings while preserving HTML tags & attributes.
  */
-export async function exportResumeToPdf(resumeId?: string): Promise<void> {
+export function maskSensitiveHtml(html: string): string {
+  if (!html) return html;
+  return html.replace(/(<[^>]+>)|([^<]+)/g, (match, tag: string | undefined, text: string | undefined) => {
+    if (tag) {
+      // Also mask mailto: or tel: hrefs cleanly
+      return tag.replace(/href="(mailto:|tel:)([^"]+)"/gi, (_m, scheme: string, val: string) => {
+        return `href="${scheme}${maskSensitiveContact(val)}"`;
+      });
+    }
+    return text ? maskSensitiveContact(text) : match;
+  });
+}
+
+export function buildPdfFileName(resumeId?: string): string {
+  const store = useWorkbenchStore.getState();
+  const targetResume =
+    store.resumes.find((r) => r.id === (resumeId || store.activeResumeId)) || store.resumes[0];
+  const maskSuffix = store.privacyMaskMode ? '-脱敏版' : '';
+  const namePart = (targetResume?.header.name || '我的简历').trim();
+  const planPart = (targetResume?.name || '简历方案').trim();
+  return `${namePart}-${planPart}${maskSuffix}`
+    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function prepareDomForPdfExport(resumeId?: string) {
   const store = useWorkbenchStore.getState();
   const targetId = resumeId || store.activeResumeId;
-  const targetResume =
-    store.resumes.find((r) => r.id === targetId) || store.resumes[0];
-  if (!targetResume) return;
+  const targetResume = store.resumes.find((r) => r.id === targetId) || store.resumes[0];
+  if (!targetResume) return null;
 
   if (store.activeResumeId !== targetResume.id) {
     store.selectResume(targetResume.id);
@@ -73,20 +102,100 @@ export async function exportResumeToPdf(resumeId?: string): Promise<void> {
       ]);
     }
   } catch {
-    // ignore font api errors
+    // ignore
   }
 
   await new Promise<void>((resolve) =>
-    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 60)))
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 70)))
   );
 
+  return targetResume;
+}
+
+export interface PdfExportOutcome {
+  ok: boolean;
+  canceled?: boolean;
+  method: 'native' | 'print';
+  filePath?: string;
+  fileName: string;
+  resumeId: string;
+  error?: string;
+}
+
+/**
+ * Original browser/system print PDF export path (kept 100% intact per user request).
+ */
+export async function exportResumeToPdfOriginal(
+  resumeId?: string,
+  customFileName?: string
+): Promise<PdfExportOutcome | null> {
+  const targetResume = await prepareDomForPdfExport(resumeId);
+  if (!targetResume) return null;
+
+  const fileName = customFileName?.trim() || buildPdfFileName(targetResume.id);
   const prevTitle = document.title;
-  const maskSuffix = useWorkbenchStore.getState().privacyMaskMode ? '-脱敏版' : '';
-  document.title = `${targetResume.header.name || '简历'}-${targetResume.name}${maskSuffix}`;
+  document.title = fileName;
 
   window.print();
 
   setTimeout(() => {
     document.title = prevTitle;
   }, 500);
+
+  return {
+    ok: true,
+    method: 'print',
+    fileName,
+    resumeId: targetResume.id,
+  };
+}
+
+/**
+ * New Desktop 1-Click Native Vector PDF export using Electron `webContents.printToPDF`.
+ * Falls back cleanly to original system print when running in a web browser.
+ */
+export async function exportResumeToPdfNative(
+  resumeId?: string,
+  customFileName?: string
+): Promise<PdfExportOutcome | null> {
+  const desktop = getDesktopApi();
+  if (!desktop) {
+    return exportResumeToPdfOriginal(resumeId, customFileName);
+  }
+
+  const targetResume = await prepareDomForPdfExport(resumeId);
+  if (!targetResume) return null;
+
+  const fileName = customFileName?.trim() || buildPdfFileName(targetResume.id);
+  const res = await desktop.exportPdfNative({ defaultFileName: fileName });
+
+  if (res.canceled) {
+    return { ok: false, canceled: true, method: 'native', fileName, resumeId: targetResume.id };
+  }
+
+  return {
+    ok: res.ok,
+    method: 'native',
+    filePath: res.filePath,
+    fileName,
+    resumeId: targetResume.id,
+    error: res.error,
+  };
+}
+
+/**
+ * Default entry point: uses native 1-click PDF in Desktop mode, or original print in Web mode.
+ */
+export async function exportResumeToPdf(
+  resumeId?: string,
+  options?: { method?: 'auto' | 'native' | 'print'; customFileName?: string }
+): Promise<PdfExportOutcome | null> {
+  const method = options?.method || 'auto';
+  if (method === 'print') {
+    return exportResumeToPdfOriginal(resumeId, options?.customFileName);
+  }
+  if (method === 'native' || getDesktopApi()) {
+    return exportResumeToPdfNative(resumeId, options?.customFileName);
+  }
+  return exportResumeToPdfOriginal(resumeId, options?.customFileName);
 }

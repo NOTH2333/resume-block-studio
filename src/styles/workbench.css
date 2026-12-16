@@ -16,10 +16,32 @@ body,
 }
 
 body {
-  font-family: 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC',
-    'Microsoft YaHei', sans-serif;
+  font-family: 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Segoe UI',
+    system-ui, -apple-system, sans-serif;
   background: var(--studio-bg);
   color: #0f172a;
+  font-size: 13px;
+}
+
+/* Native Windows 11 Frameless Titlebar Drag Regions */
+.desktop-titlebar {
+  -webkit-app-region: drag;
+}
+.desktop-no-drag,
+.desktop-titlebar button,
+.desktop-titlebar input,
+.desktop-titlebar select {
+  -webkit-app-region: no-drag;
+}
+
+/* Crisp accessible keyboard focus ring across all controls */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 1px;
 }
 
 /* Custom subtle scrollbars */
@@ -116,47 +138,33 @@ body {
   bottom: -2px;
 }
 
-/* Single Active Chrome: ONLY .is-chrome-active displays its hover-action-bar!
-   Prevents stacked 3-layer black bars on L3 > L2 > L1 nesting. */
+/* Single Active Chrome: ONLY mounted for the single active block (0 hidden DOM buttons!) */
 .hover-action-bar {
   position: absolute;
-  top: -27px;
+  top: -32px;
   right: 0;
   z-index: 40;
   display: inline-flex;
   align-items: center;
   gap: 2px;
   padding: 2px 5px;
-  border-radius: 6px;
-  background: rgba(15, 23, 42, 0.94);
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.95);
   color: #f8fafc;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1;
-  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.24);
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(2px);
-  transition: opacity 100ms ease, transform 100ms ease;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.24);
   white-space: nowrap;
 }
 
 .canvas-block-shell.flip-chrome-bottom > .hover-action-bar {
   top: auto;
-  bottom: -27px;
-  transform: translateY(-2px);
+  bottom: -32px;
 }
 
-/* First L3 section sits right below Header contact email: anchor its hover bar cleanly on the right side of the section header bar so it NEVER overlaps header email! */
 .resume-section.is-first-section > .hover-action-bar {
-  top: -1px;
+  top: -2px;
   right: 0;
-}
-
-.canvas-block-shell.is-chrome-active > .hover-action-bar,
-.hover-action-bar:hover {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateY(0);
 }
 
 /* Hide block hover bars whenever SelectionFormatToolbar is open (zero overlap while formatting text) */
@@ -170,14 +178,16 @@ body.rich-toolbar-open .floating-quick-add {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  padding: 3px 4px;
-  border-radius: 4px;
+  gap: 3px;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 2px 6px;
+  border-radius: 5px;
   color: #e2e8f0;
   cursor: pointer;
   border: none;
   background: transparent;
-  font-size: 11px;
+  font-size: 11.5px;
 }
 
 .hover-action-bar button:hover {
@@ -189,55 +199,52 @@ body.rich-toolbar-open .floating-quick-add {
   background: rgba(239, 68, 68, 0.88);
 }
 
-/* Zero-height floating quick-add pill (NEVER shifts pagination height!) */
-.floating-quick-add {
-  position: absolute;
-  bottom: -13px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 35;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.96);
-  border: 1px solid #cbd5e1;
-  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.12);
-  font-size: 10.5px;
-  white-space: nowrap;
-}
-
-/* External left gutter drag handle (sits cleanly inside page margin without overlapping text) */
+/* External left gutter drag handle (subtle persistent affordance on hover/select) */
 .gutter-drag-handle {
   position: absolute;
-  left: -20px;
-  top: 2px;
+  left: -24px;
+  top: 1px;
   z-index: 35;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 18px;
+  width: 20px;
+  height: 22px;
   border-radius: 4px;
   color: #64748b;
-  background: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.95);
   border: 1px solid #cbd5e1;
   cursor: grab;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 100ms ease;
+  opacity: 0.28;
+  transition: opacity 120ms ease, border-color 120ms ease;
 }
 
+.canvas-block-shell:hover > .gutter-drag-handle,
+.canvas-block-shell.is-selected > .gutter-drag-handle,
 .canvas-block-shell.is-chrome-active > .gutter-drag-handle {
   opacity: 1;
-  pointer-events: auto;
 }
 
 .gutter-drag-handle:hover {
   color: #0f172a;
   border-color: #2563eb;
   background: #eff6ff;
+}
+
+/* Collapsed hidden block bar (zero print impact, minimal calm editor footprint) */
+.hidden-block-collapsed-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 8px;
+  margin-bottom: 3px;
+  border-radius: 5px;
+  border: 1px dashed #cbd5e1;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 11.5px;
+  line-height: 1.3;
 }
 
 /* JD X-Ray Heatmap Highlight (display only, stripped on print) */

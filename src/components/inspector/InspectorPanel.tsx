@@ -16,50 +16,54 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ resume }) => {
   const toggleRightSidebar = useWorkbenchStore((s) => s.toggleRightSidebar);
   const selection = useWorkbenchStore((s) => s.selection);
   const jdAnalysis = useWorkbenchStore((s) => s.jdAnalysis);
+  const width = useWorkbenchStore((s) => s.rightSidebarWidth);
 
   return (
-    <aside className="no-print fixed inset-y-12 right-0 z-30 flex w-[296px] shrink-0 flex-col border-l border-slate-200 bg-white shadow-2xl lg:static lg:inset-auto lg:z-auto lg:w-[258px] lg:shadow-none xl:w-[296px]">
-      {/* Triple Tabs: Block / Global / JD Radar */}
-      <div className="flex items-center border-b border-slate-200 bg-slate-50 p-1 text-[11.5px] font-semibold">
+    <aside
+      style={{ width: `${width}px` }}
+      className="no-print fixed bottom-[26px] right-0 top-[38px] z-30 flex shrink-0 flex-col border-l border-slate-200 bg-white shadow-xl lg:static lg:z-auto lg:shadow-none"
+    >
+      {/* Calm 3-Tab Header: 排版 / 属性 / 关键词 */}
+      <div className="flex items-center border-b border-slate-200 bg-[#f8fafc] p-1 text-[12px] font-medium">
         <div className="grid flex-1 grid-cols-3 gap-0.5">
           <button
             type="button"
-            className={`flex items-center justify-center gap-1 rounded-md py-1.5 transition ${
+            className={`flex h-7 items-center justify-center gap-1 rounded-md transition ${
+              inspectorTab === 'global'
+                ? 'bg-white font-semibold text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+            onClick={() => setInspectorTab('global')}
+          >
+            <Sliders className="h-3.5 w-3.5" />
+            <span>排版</span>
+          </button>
+          <button
+            type="button"
+            className={`flex h-7 items-center justify-center gap-1 rounded-md transition ${
               inspectorTab === 'block'
-                ? 'bg-white text-slate-900 shadow-2xs'
-                : 'text-slate-500 hover:text-slate-800'
+                ? 'bg-white font-semibold text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
             }`}
             onClick={() => setInspectorTab('block')}
           >
-            <Wrench className="h-3 w-3" />
+            <Wrench className="h-3.5 w-3.5" />
             <span>属性</span>
             {selection && <span className="h-1.5 w-1.5 rounded-full bg-blue-600" />}
           </button>
           <button
             type="button"
-            className={`flex items-center justify-center gap-1 rounded-md py-1.5 transition ${
-              inspectorTab === 'global'
-                ? 'bg-white text-slate-900 shadow-2xs'
-                : 'text-slate-500 hover:text-slate-800'
-            }`}
-            onClick={() => setInspectorTab('global')}
-          >
-            <Sliders className="h-3 w-3" />
-            <span>排版</span>
-          </button>
-          <button
-            type="button"
-            className={`flex items-center justify-center gap-1 rounded-md py-1.5 transition ${
+            className={`flex h-7 items-center justify-center gap-1 rounded-md transition ${
               inspectorTab === 'jd'
-                ? 'bg-indigo-600 text-white shadow-2xs'
-                : 'text-indigo-700 hover:bg-indigo-50'
+                ? 'bg-slate-900 font-semibold text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
             }`}
             onClick={() => setInspectorTab('jd')}
           >
-            <Target className="h-3 w-3" />
-            <span>JD雷达</span>
+            <Target className="h-3.5 w-3.5" />
+            <span>匹配</span>
             {jdAnalysis && inspectorTab !== 'jd' && (
-              <span className="rounded bg-indigo-100 px-1 text-[9.5px] font-bold text-indigo-700">
+              <span className="rounded bg-blue-50 px-1 text-[10px] font-semibold text-blue-700">
                 {jdAnalysis.overallScore}
               </span>
             )}
@@ -68,7 +72,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ resume }) => {
 
         <button
           type="button"
-          className="ml-1 rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700 lg:hidden"
+          className="ml-1 flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:bg-slate-200 hover:text-slate-700 lg:hidden"
           title="收起右侧栏"
           aria-label="收起右侧栏"
           onClick={() => toggleRightSidebar(false)}

@@ -34,6 +34,8 @@ export interface AtomBlock extends VariantMeta {
   categoryId?: string;
   tags: string[];
   sourceLibraryId?: string;
+  isDemo?: boolean;
+  updatedAt?: number;
 }
 
 export interface CardBlock extends VariantMeta {
@@ -49,6 +51,8 @@ export interface CardBlock extends VariantMeta {
   categoryId?: string;
   tags: string[];
   sourceLibraryId?: string;
+  isDemo?: boolean;
+  updatedAt?: number;
 }
 
 export interface SectionBlock extends VariantMeta {
@@ -63,6 +67,8 @@ export interface SectionBlock extends VariantMeta {
   categoryId?: string;
   tags: string[];
   sourceLibraryId?: string;
+  isDemo?: boolean;
+  updatedAt?: number;
 }
 
 export type AnyBlock = AtomBlock | CardBlock | SectionBlock;
@@ -80,6 +86,14 @@ export interface HeaderBlock {
   showHomepage: boolean;
   metaItems: HeaderMetaItem[];
   syncAcrossResumes?: boolean;
+  /** Optional structured contact & profile fields (Wave 3) */
+  phone?: string;
+  email?: string;
+  city?: string;
+  targetRole?: string;
+  politicalStatus?: string;
+  certificates?: string;
+  educationTag?: string;
 }
 
 export type StylePresetId =
@@ -122,12 +136,24 @@ export interface ResumeDocument {
   header: HeaderBlock;
   sections: SectionBlock[];
   style: ResumeStyleConfig;
+  isDemo?: boolean;
 }
 
 export interface LibraryCategory {
   id: string;
   name: string;
   color: string;
+}
+
+export interface LibraryFilterState {
+  query: string;
+  levelFilter: 'ALL' | 'L3' | 'L2' | 'L1';
+  categoryFilter: string;
+  tagFilter: string;
+  sourceFilter: 'all' | 'mine' | 'demo' | 'used' | 'unused';
+  sortBy: 'recent' | 'level' | 'category' | 'usage' | 'jd';
+  viewLayout: 'table' | 'grid';
+  collapseVariants: boolean;
 }
 
 export type BlockSelection =
@@ -155,7 +181,7 @@ export interface PageMetrics {
 
 export type InspectorTab = 'block' | 'global' | 'jd';
 
-export type WorkspaceViewMode = 'editor' | 'overview';
+export type WorkspaceViewMode = 'editor' | 'overview' | 'library';
 
 export type ZoomMode = 'fit' | 'manual';
 
@@ -217,6 +243,12 @@ export type ApplicationStatus =
   | 'offer'
   | 'rejected';
 
+export interface ApplicationStatusLog {
+  status: ApplicationStatus;
+  at: string; // YYYY-MM-DD HH:mm
+  note?: string;
+}
+
 export interface ApplicationRecord {
   id: string;
   company: string;
@@ -225,6 +257,9 @@ export interface ApplicationRecord {
   status: ApplicationStatus;
   jdText?: string;
   notes?: string;
+  nextInterviewAt?: string;
+  archivedPdfPath?: string;
+  statusHistory?: ApplicationStatusLog[];
   /** Immutable frozen snapshot of the exact resume submitted */
   snapshot: ResumeDocument;
   createdAt: number;
@@ -245,6 +280,7 @@ export interface GitHubSyncConfig {
   filePath: string;
   token: string;
   ephemeralMode: boolean;
+  autoSync?: boolean;
   lastSyncedSha?: string;
   lastSyncedAt?: number;
   lastSyncedHash?: string;
@@ -266,4 +302,10 @@ export interface WorkbenchPersistedData {
   libraryItems: AnyBlock[];
   globalHeader: HeaderBlock;
   applications?: ApplicationRecord[];
+  jdTitle?: string;
+  jdText?: string;
+  jdCustomKeywords?: string[];
+  jdRemovedKeywords?: string[];
+  webExportConfig?: Partial<WebResumeExportConfig>;
+  onboardingDone?: boolean;
 }

@@ -7,14 +7,11 @@ import {
   ArrowUp,
   BookmarkPlus,
   Columns2,
-  Copy,
   Eye,
-  EyeOff,
   GripVertical,
   Layers,
   Plus,
   Trash2,
-  Ungroup,
 } from 'lucide-react';
 import type { BlockSelection, CardBlock } from '../../types/resume';
 import { type AtomLocation, useWorkbenchStore } from '../../store/useWorkbenchStore';
@@ -47,10 +44,8 @@ export const CardBlockView: React.FC<CardBlockViewProps> = ({
   const setHoveredBlockId = useWorkbenchStore((s) => s.setHoveredBlockId);
   const updateCard = useWorkbenchStore((s) => s.updateCard);
   const deleteCard = useWorkbenchStore((s) => s.deleteCard);
-  const duplicateCard = useWorkbenchStore((s) => s.duplicateCard);
   const moveCard = useWorkbenchStore((s) => s.moveCard);
   const switchCardPresetMode = useWorkbenchStore((s) => s.switchCardPresetMode);
-  const ungroupCard = useWorkbenchStore((s) => s.ungroupCard);
   const addAtom = useWorkbenchStore((s) => s.addAtom);
   const saveSelectionToLibrary = useWorkbenchStore((s) => s.saveSelectionToLibrary);
 
@@ -108,6 +103,36 @@ export const CardBlockView: React.FC<CardBlockViewProps> = ({
 
   let runningOrdered = 0;
 
+  if (card.hidden) {
+    if (readOnly) return null;
+    return (
+      <div
+        data-block-id={card.id}
+        data-hidden-collapsed="true"
+        className="hidden-block-collapsed-bar canvas-editor-only no-print"
+        onClick={(e) => {
+          e.stopPropagation();
+          setSelection(selectionTarget);
+        }}
+      >
+        <span className="truncate">
+          已隐藏经历：<strong>{[card.org, card.role].filter(Boolean).join(' · ') || '未命名经历'}</strong>
+        </span>
+        <button
+          type="button"
+          className="inline-flex shrink-0 items-center gap-1 rounded bg-white px-2 py-0.5 text-[11px] font-medium text-blue-700 shadow-2xs hover:bg-blue-50"
+          onClick={(e) => {
+            e.stopPropagation();
+            updateCard(sectionId, card.id, { hidden: false });
+          }}
+        >
+          <Eye className="h-3 w-3" />
+          恢复显示
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div
       ref={setSortableRef}
@@ -127,11 +152,28 @@ export const CardBlockView: React.FC<CardBlockViewProps> = ({
         e.stopPropagation();
         if (!readOnly) setSelection(selectionTarget);
       }}
+      onContextMenu={(e) => {
+        if (readOnly) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setSelection(selectionTarget);
+        window.dispatchEvent(
+          new CustomEvent('studio-context-menu', {
+            detail: {
+              x: e.clientX,
+              y: e.clientY,
+              selection: selectionTarget,
+              hidden: card.hidden,
+              canUngroup: card.children.length > 0,
+            },
+          })
+        );
+      }}
       className={`canvas-block-shell resume-card ${isSelected ? 'is-selected' : ''} ${
         isHovered ? 'is-hovered' : ''
       } ${isChromeActive ? 'is-chrome-active' : ''} ${isJdFlashed ? 'is-jd-flashed' : ''} ${
-        card.hidden ? 'is-hidden-block' : ''
-      } ${isDragging ? 'is-dragging' : ''}`}
+        isDragging ? 'is-dragging' : ''
+      }`}
     >
       {!readOnly && dropLinePos && (
         <div className={`drop-insertion-line no-print is-${dropLinePos}`} />
@@ -141,65 +183,54 @@ export const CardBlockView: React.FC<CardBlockViewProps> = ({
         <button
           type="button"
           className="gutter-drag-handle canvas-editor-only"
-          title="拖拽整张 L2 经历卡（支持跨板块移动）"
-          aria-label="拖拽经历卡"
+          title="拖拽整段经历（支持跨板块移动）"
+          aria-label="拖拽经历"
           {...attributes}
           {...listeners}
           onClick={(e) => e.stopPropagation()}
         >
-          <GripVertical className="h-3 w-3" />
+          <GripVertical className="h-3.5 w-3.5" />
         </button>
       )}
 
-      {/* Single-Active Hover Action Bar with Feature 1 Variant Slot Machine */}
-      {!readOnly && (
+      {/* Single-Active Hover Action Bar — ONLY mounted for active block (≤ 6 crisp buttons!) */}
+      {isChromeActive && (
         <div className="hover-action-bar" onClick={(e) => e.stopPropagation()}>
           <VariantSlotBar block={card} selectionTarget={selectionTarget} />
-
-          <button
-            type="button"
-            className="cursor-grab active:cursor-grabbing"
-            title="拖拽整张经历卡（支持跨板块移动）"
-            aria-label="拖拽经历卡"
-            {...attributes}
-            {...listeners}
-          >
-            <GripVertical className="h-3 w-3" />
-          </button>
 
           {index > 0 && (
             <button
               type="button"
-              title="上移经历卡"
-              aria-label="上移经历卡"
+              title="上移经历"
+              aria-label="上移经历"
               onClick={() => moveCard(sectionId, card.id, sectionId, index - 1)}
             >
-              <ArrowUp className="h-3 w-3" />
+              <ArrowUp className="h-3.5 w-3.5" />
             </button>
           )}
           {index < totalCount - 1 && (
             <button
               type="button"
-              title="下移经历卡"
-              aria-label="下移经历卡"
+              title="下移经历"
+              aria-label="下移经历"
               onClick={() => moveCard(sectionId, card.id, sectionId, index + 1)}
             >
-              <ArrowDown className="h-3 w-3" />
+              <ArrowDown className="h-3.5 w-3.5" />
             </button>
           )}
 
           <div className="relative">
             <button
               type="button"
-              title="在本经历卡内添加要点 / 量化结果 / 分组标 / 局部双栏"
+              title="添加要点 / 数据成果 / 分组标题 / 双栏"
               onClick={() => setAddMenuOpen((v) => !v)}
             >
-              <Plus className="h-3 w-3 text-emerald-300" />
+              <Plus className="h-3.5 w-3.5 text-emerald-300" />
               <span>要点</span>
             </button>
             {addMenuOpen && (
               <div
-                className="absolute right-0 top-full z-50 mt-1 flex flex-col gap-0.5 rounded-lg border border-slate-700 bg-slate-900 p-1 text-[11px] text-white shadow-xl"
+                className="absolute right-0 top-full z-50 mt-1 flex w-36 flex-col gap-0.5 rounded-lg border border-slate-700 bg-slate-900 p-1 text-[11.5px] text-white shadow-xl"
                 onMouseLeave={() => setAddMenuOpen(false)}
               >
                 <button
@@ -210,7 +241,7 @@ export const CardBlockView: React.FC<CardBlockViewProps> = ({
                     setAddMenuOpen(false);
                   }}
                 >
-                  <Plus className="h-3 w-3 text-sky-300" /> 要点条 (bullet)
+                  <Plus className="h-3.5 w-3.5 text-sky-300" /> 要点条目
                 </button>
                 <button
                   type="button"
@@ -220,7 +251,7 @@ export const CardBlockView: React.FC<CardBlockViewProps> = ({
                     setAddMenuOpen(false);
                   }}
                 >
-                  <Plus className="h-3 w-3 text-emerald-300" /> 量化结果 (metric)
+                  <Plus className="h-3.5 w-3.5 text-emerald-300" /> 数据成果
                 </button>
                 <button
                   type="button"
@@ -230,7 +261,7 @@ export const CardBlockView: React.FC<CardBlockViewProps> = ({
                     setAddMenuOpen(false);
                   }}
                 >
-                  <Plus className="h-3 w-3 text-amber-300" /> 子分组标 (sublabel)
+                  <Plus className="h-3.5 w-3.5 text-amber-300" /> 分组小标题
                 </button>
                 <button
                   type="button"
@@ -240,7 +271,7 @@ export const CardBlockView: React.FC<CardBlockViewProps> = ({
                     setAddMenuOpen(false);
                   }}
                 >
-                  <Columns2 className="h-3 w-3 text-violet-300" /> 局部双栏 (columns)
+                  <Columns2 className="h-3.5 w-3.5 text-violet-300" /> 局部双栏
                 </button>
               </div>
             )}
@@ -248,7 +279,7 @@ export const CardBlockView: React.FC<CardBlockViewProps> = ({
 
           <button
             type="button"
-            title="一键切换形态：样板1双段编号 ↔ 样板2紧凑直出"
+            title="切换紧凑 / 双段编号风格"
             onClick={() =>
               switchCardPresetMode(
                 sectionId,
@@ -257,58 +288,27 @@ export const CardBlockView: React.FC<CardBlockViewProps> = ({
               )
             }
           >
-            <Layers className="h-3 w-3 text-sky-300" />
+            <Layers className="h-3.5 w-3.5 text-sky-300" />
             <span>{card.presetMode === 'structured_v1' ? '切紧凑' : '切双段'}</span>
           </button>
 
           <button
             type="button"
-            title="一键拆解为独立 L1 原子积木（Ungroup）"
-            onClick={() => ungroupCard(sectionId, card.id)}
-          >
-            <Ungroup className="h-3 w-3 text-amber-300" />
-            <span>拆解</span>
-          </button>
-
-          <button
-            type="button"
-            title="复制此经历卡"
-            aria-label="复制经历卡"
-            onClick={() => duplicateCard(sectionId, card.id)}
-          >
-            <Copy className="h-3 w-3" />
-          </button>
-
-          <button
-            type="button"
-            title={card.hidden ? '显示此经历卡' : '隐藏此经历卡'}
-            aria-label={card.hidden ? '显示' : '隐藏'}
-            onClick={() => updateCard(sectionId, card.id, { hidden: !card.hidden })}
-          >
-            {card.hidden ? (
-              <Eye className="h-3 w-3 text-amber-300" />
-            ) : (
-              <EyeOff className="h-3 w-3" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            title="另存为同族新变体存入积木库"
-            aria-label="另存为新变体"
+            title="存入素材库"
+            aria-label="存入素材库"
             onClick={() => saveSelectionToLibrary(selectionTarget, 'variant')}
           >
-            <BookmarkPlus className="h-3 w-3" />
+            <BookmarkPlus className="h-3.5 w-3.5" />
           </button>
 
           <button
             type="button"
             className="danger"
-            title="删除经历卡"
-            aria-label="删除经历卡"
+            title="删除经历（可撤销）"
+            aria-label="删除经历"
             onClick={() => deleteCard(sectionId, card.id)}
           >
-            <Trash2 className="h-3 w-3" />
+            <Trash2 className="h-3.5 w-3.5" />
           </button>
         </div>
       )}

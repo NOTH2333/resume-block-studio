@@ -6,12 +6,8 @@ import {
   ArrowDown,
   ArrowUp,
   BookmarkPlus,
-  ChevronDown,
-  ChevronRight,
   Columns2,
-  Copy,
   Eye,
-  EyeOff,
   GripVertical,
   Plus,
   Trash2,
@@ -53,7 +49,6 @@ export const SectionBlockView: React.FC<SectionBlockViewProps> = ({
   const setHoveredBlockId = useWorkbenchStore((s) => s.setHoveredBlockId);
   const updateSection = useWorkbenchStore((s) => s.updateSection);
   const deleteSection = useWorkbenchStore((s) => s.deleteSection);
-  const duplicateSection = useWorkbenchStore((s) => s.duplicateSection);
   const moveSection = useWorkbenchStore((s) => s.moveSection);
   const addCardToSection = useWorkbenchStore((s) => s.addCardToSection);
   const addAtom = useWorkbenchStore((s) => s.addAtom);
@@ -124,6 +119,37 @@ export const SectionBlockView: React.FC<SectionBlockViewProps> = ({
 
   let runningOrdered = 0;
 
+  // Collapsed hidden section: takes minimal editor-only strip (excluded from PDF & pagination height!)
+  if (section.hidden) {
+    if (readOnly) return null;
+    return (
+      <div
+        data-block-id={section.id}
+        data-hidden-collapsed="true"
+        className="hidden-block-collapsed-bar canvas-editor-only no-print"
+        onClick={(e) => {
+          e.stopPropagation();
+          setSelection(selectionTarget);
+        }}
+      >
+        <span className="truncate">
+          已隐藏板块：<strong>{section.title || '未命名板块'}</strong>（不占版面、导出不显示）
+        </span>
+        <button
+          type="button"
+          className="inline-flex shrink-0 items-center gap-1 rounded bg-white px-2 py-0.5 text-[11px] font-medium text-blue-700 shadow-2xs hover:bg-blue-50"
+          onClick={(e) => {
+            e.stopPropagation();
+            updateSection(section.id, { hidden: false });
+          }}
+        >
+          <Eye className="h-3 w-3" />
+          恢复显示
+        </button>
+      </div>
+    );
+  }
+
   return (
     <section
       ref={setSortableRef}
@@ -143,11 +169,22 @@ export const SectionBlockView: React.FC<SectionBlockViewProps> = ({
         e.stopPropagation();
         if (!readOnly) setSelection(selectionTarget);
       }}
+      onContextMenu={(e) => {
+        if (readOnly) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setSelection(selectionTarget);
+        window.dispatchEvent(
+          new CustomEvent('studio-context-menu', {
+            detail: { x: e.clientX, y: e.clientY, selection: selectionTarget, hidden: section.hidden },
+          })
+        );
+      }}
       className={`canvas-block-shell resume-section ${index === 0 ? 'is-first-section' : ''} ${
         isSelected ? 'is-selected' : ''
       } ${isHovered ? 'is-hovered' : ''} ${isChromeActive ? 'is-chrome-active' : ''} ${
         isJdFlashed ? 'is-jd-flashed' : ''
-      } ${section.hidden ? 'is-hidden-block' : ''} ${isDragging ? 'is-dragging' : ''}`}
+      } ${isDragging ? 'is-dragging' : ''}`}
     >
       {!readOnly && dropLinePos && (
         <div className={`drop-insertion-line no-print is-${dropLinePos}`} />
@@ -157,31 +194,20 @@ export const SectionBlockView: React.FC<SectionBlockViewProps> = ({
         <button
           type="button"
           className="gutter-drag-handle canvas-editor-only"
-          title="拖拽调整 L3 板块顺序"
+          title="拖拽调整板块顺序"
           aria-label="拖拽板块"
           {...attributes}
           {...listeners}
           onClick={(e) => e.stopPropagation()}
         >
-          <GripVertical className="h-3 w-3" />
+          <GripVertical className="h-3.5 w-3.5" />
         </button>
       )}
 
-      {/* Single-Active Hover Action Bar with Variant Slot Machine */}
-      {!readOnly && (
+      {/* Single-Active Hover Action Bar — ONLY mounted for the active block (zero hidden DOM buttons!) */}
+      {isChromeActive && (
         <div className="hover-action-bar" onClick={(e) => e.stopPropagation()}>
           <VariantSlotBar block={section} selectionTarget={selectionTarget} />
-
-          <button
-            type="button"
-            className="cursor-grab active:cursor-grabbing"
-            title="拖拽调整板块顺序"
-            aria-label="拖拽板块"
-            {...attributes}
-            {...listeners}
-          >
-            <GripVertical className="h-3 w-3" />
-          </button>
 
           {index > 0 && (
             <button
@@ -190,7 +216,7 @@ export const SectionBlockView: React.FC<SectionBlockViewProps> = ({
               aria-label="上移板块"
               onClick={() => moveSection(index, index - 1)}
             >
-              <ArrowUp className="h-3 w-3" />
+              <ArrowUp className="h-3.5 w-3.5" />
             </button>
           )}
           {index < totalCount - 1 && (
@@ -200,41 +226,31 @@ export const SectionBlockView: React.FC<SectionBlockViewProps> = ({
               aria-label="下移板块"
               onClick={() => moveSection(index, index + 1)}
             >
-              <ArrowDown className="h-3 w-3" />
+              <ArrowDown className="h-3.5 w-3.5" />
             </button>
           )}
 
           <button
             type="button"
-            title="在此板块内新增一张 L2 经历卡"
+            title="在此板块内新增一段经历"
             onClick={() => addCardToSection(section.id, 'compact_v2')}
           >
-            <Plus className="h-3 w-3 text-sky-300" />
-            <span>卡</span>
+            <Plus className="h-3.5 w-3.5 text-sky-300" />
+            <span>经历</span>
           </button>
 
           <button
             type="button"
-            title="在此板块内新增一条 L1 键值条目"
+            title="在此板块内新增一条要点"
             onClick={() => addAtom(directAtomLoc, 'kv')}
           >
-            <Plus className="h-3 w-3 text-emerald-300" />
-            <span>条</span>
+            <Plus className="h-3.5 w-3.5 text-emerald-300" />
+            <span>要点</span>
           </button>
 
           <button
             type="button"
-            title="在此板块内新增局部双栏原子块"
-            onClick={() => addAtom(directAtomLoc, 'columns')}
-          >
-            <Columns2 className="h-3 w-3 text-amber-300" />
-          </button>
-
-          <span className="mx-0.5 h-3 w-px bg-slate-700" />
-
-          <button
-            type="button"
-            title={section.layout === 'two-column' ? '切换单栏排版' : '切换局部双栏排版'}
+            title={section.layout === 'two-column' ? '切换单栏排版' : '切换双栏排版'}
             onClick={() =>
               updateSection(section.id, {
                 layout: section.layout === 'two-column' ? 'single' : 'two-column',
@@ -243,63 +259,28 @@ export const SectionBlockView: React.FC<SectionBlockViewProps> = ({
             }
           >
             <Columns2
-              className={`h-3 w-3 ${section.layout === 'two-column' ? 'text-sky-300' : ''}`}
+              className={`h-3.5 w-3.5 ${section.layout === 'two-column' ? 'text-sky-300' : ''}`}
             />
             <span>{section.layout === 'two-column' ? '双栏' : '单栏'}</span>
           </button>
 
           <button
             type="button"
-            title={section.collapsed ? '展开编辑区' : '折叠（仅编辑器视图）'}
-            aria-label={section.collapsed ? '展开' : '折叠'}
-            onClick={() => updateSection(section.id, { collapsed: !section.collapsed })}
-          >
-            {section.collapsed ? (
-              <ChevronRight className="h-3 w-3" />
-            ) : (
-              <ChevronDown className="h-3 w-3" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            title="复制整块板块"
-            aria-label="复制板块"
-            onClick={() => duplicateSection(section.id)}
-          >
-            <Copy className="h-3 w-3" />
-          </button>
-
-          <button
-            type="button"
-            title={section.hidden ? '显示此板块' : '临时隐藏（导出不显示）'}
-            aria-label={section.hidden ? '显示' : '隐藏'}
-            onClick={() => updateSection(section.id, { hidden: !section.hidden })}
-          >
-            {section.hidden ? (
-              <Eye className="h-3 w-3 text-amber-300" />
-            ) : (
-              <EyeOff className="h-3 w-3" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            title="另存为同族新变体存入积木库"
-            aria-label="存入积木库"
+            title="存入素材库"
+            aria-label="存入素材库"
             onClick={() => saveSelectionToLibrary(selectionTarget, 'variant')}
           >
-            <BookmarkPlus className="h-3 w-3" />
+            <BookmarkPlus className="h-3.5 w-3.5" />
           </button>
 
           <button
             type="button"
             className="danger"
-            title="删除板块"
+            title="删除板块（可撤销）"
             aria-label="删除板块"
             onClick={() => deleteSection(section.id)}
           >
-            <Trash2 className="h-3 w-3" />
+            <Trash2 className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
@@ -373,8 +354,30 @@ export const SectionBlockView: React.FC<SectionBlockViewProps> = ({
           </SortableContext>
 
           {!readOnly && section.items.length === 0 && (
-            <div className="canvas-editor-only rounded border border-dashed border-slate-300 bg-slate-50/70 px-3 py-2 text-center text-[11px] text-slate-400">
-              从左侧积木库拖拽 L2 经历卡 / L1 原子积木到此处，或点击板块操作栏「+卡 / +条」新建
+            <div className="canvas-editor-only flex items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50/70 px-3 py-2.5 text-[12px] text-slate-500">
+              <span>空白板块</span>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11.5px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  addCardToSection(section.id, 'compact_v2');
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                添加经历
+              </button>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11.5px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  addAtom(directAtomLoc, 'kv');
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                添加要点
+              </button>
             </div>
           )}
         </div>

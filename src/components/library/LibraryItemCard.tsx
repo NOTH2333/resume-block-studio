@@ -1,188 +1,66 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useDraggable } from '@dnd-kit/core';
-import { Copy, GripVertical, Pencil, PlusCircle, Trash2 } from 'lucide-react';
-import type { AnyBlock, LibraryCategory } from '../../types/resume';
-import { stripHtml } from '../../utils/htmlSanitizer';
+import { ChevronDown, ChevronRight, GripVertical, Pencil, Plus } from 'lucide-react';
+import type { AnyBlock } from '../../types/resume';
 import { makeLibraryDragId } from '../../utils/dndTypes';
+import { getLibraryDisplayMeta } from '../../utils/librarySummary';
+
+export function getBlockSummary(item: AnyBlock): {
+  title: string;
+  preview: string;
+  snippet: string;
+} {
+  const meta = getLibraryDisplayMeta(item);
+  return { title: meta.title, preview: meta.preview, snippet: meta.preview };
+}
 
 interface LibraryItemCardProps {
   item: AnyBlock;
+  siblings?: AnyBlock[];
   categoryName?: string;
-  categories?: LibraryCategory[];
-  variantBadge?: { index: number; total: number };
-  compact?: boolean;
+  usedInResumes?: Array<{ resumeId: string; resumeName: string }>;
   jdScore?: number;
-  inCanvas?: boolean;
-  onInsert: () => void;
-  onEdit: () => void;
-  onDuplicate: () => void;
-  onDelete: () => void;
-  onChangeCategory?: (categoryId: string) => void;
-}
-
-export function getBlockSummary(item: AnyBlock): { title: string; snippet: string } {
-  if (item.level === 'L3') {
-    const count = item.items.length;
-    const previewParts = item.items
-      .slice(0, 3)
-      .map((sub) =>
-        sub.level === 'L2' ? sub.org : sub.lead || stripHtml(sub.html).slice(0, 18)
-      );
-    return {
-      title: `· ${item.title}`,
-      snippet: `${count} 项内容：${previewParts.join(' / ')}`,
-    };
-  }
-  if (item.level === 'L2') {
-    const title = item.role ? `${item.org} · ${item.role}` : item.org;
-    const firstText = item.children
-      .filter((c) => c.kind !== 'sublabel')
-      .map((c) => `${c.lead || ''}${stripHtml(c.html)}`)
-      .join(' ');
-    return {
-      title,
-      snippet: firstText || `${item.children.length} 条原子积木`,
-    };
-  }
-  if (item.kind === 'columns') {
-    return {
-      title: item.variantLabel || '局部双栏容器 (2列)',
-      snippet: `左栏 ${item.columns?.[0]?.length ?? 0} 块 · 右栏 ${item.columns?.[1]?.length ?? 0} 块`,
-    };
-  }
-  return {
-    title: item.lead ? item.lead.replace(/[：:]$/, '') : item.variantLabel || '原子积木',
-    snippet: stripHtml(item.html),
-  };
-}
-
-const LEVEL_BADGE: Record<AnyBlock['level'], string> = {
-  L3: 'bg-violet-100 text-violet-700 border-violet-200',
-  L2: 'bg-blue-100 text-blue-700 border-blue-200',
-  L1: 'bg-emerald-100 text-emerald-700 border-emerald-200',
-};
-
-function renderJdScoreBadge(score: number) {
-  if (score >= 70) {
-    return (
-      <span className="inline-flex items-center rounded bg-rose-50 px-1.5 py-0 text-[10px] font-bold text-rose-700 border border-rose-200">
-        🔥 {score}%
-      </span>
-    );
-  }
-  if (score >= 35) {
-    return (
-      <span className="inline-flex items-center rounded bg-amber-50 px-1.5 py-0 text-[10px] font-bold text-amber-700 border border-amber-200">
-        ⚡ {score}%
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0 text-[10px] font-medium text-slate-500">
-      💤 {score}%
-    </span>
-  );
+  onInsert: (itemId: string) => void;
+  onOpenInStudio: (itemId: string) => void;
 }
 
 export const LibraryItemCard: React.FC<LibraryItemCardProps> = ({
   item,
+  siblings = [item],
   categoryName,
-  categories,
-  variantBadge,
-  compact = false,
+  usedInResumes = [],
   jdScore,
-  inCanvas = false,
   onInsert,
-  onEdit,
-  onDuplicate,
-  onDelete,
-  onChangeCategory,
+  onOpenInStudio,
 }) => {
+  const [variantsExpanded, setVariantsExpanded] = useState(false);
+
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: makeLibraryDragId(item.id),
     data: {
       source: 'library',
       level: item.level,
+      libraryItemId: item.id,
       item,
     },
   });
 
-  const { title, snippet } = getBlockSummary(item);
-
-  if (compact) {
-    return (
-      <div
-        ref={setNodeRef}
-        className={`group flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1.5 transition hover:border-blue-300 hover:shadow-2xs ${
-          isDragging ? 'opacity-40 ring-2 ring-blue-400' : ''
-        }`}
-      >
-        <button
-          type="button"
-          className="shrink-0 cursor-grab text-slate-400 hover:text-slate-700 active:cursor-grabbing"
-          title="拖拽到画布"
-          aria-label="拖拽到画布"
-          {...attributes}
-          {...listeners}
-        >
-          <GripVertical className="h-3.5 w-3.5" />
-        </button>
-
-        <span
-          className={`shrink-0 rounded border px-1 text-[9.5px] font-bold leading-4 ${LEVEL_BADGE[item.level]}`}
-        >
-          {item.level}
-        </span>
-
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[11.5px] font-semibold text-slate-800">
-            {item.variantLabel || title}
-          </div>
-          <div className="truncate text-[10px] text-slate-400">{snippet}</div>
-        </div>
-
-        {variantBadge && variantBadge.total >= 2 && (
-          <span
-            className="shrink-0 rounded border border-indigo-200 bg-indigo-50 px-1 py-0 text-[9.5px] font-bold text-indigo-700"
-            title={`同族变体 ${variantBadge.index}/${variantBadge.total}（画布可用老虎机原地切换）`}
-          >
-            🎰 {variantBadge.index}/{variantBadge.total}
-          </span>
-        )}
-
-        {jdScore !== undefined && renderJdScoreBadge(jdScore)}
-
-        {inCanvas && (
-          <span className="shrink-0 rounded bg-emerald-50 px-1 py-0.5 text-[9px] font-semibold text-emerald-700">
-            已在画布
-          </span>
-        )}
-
-        <button
-          type="button"
-          className="shrink-0 rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-blue-600"
-          title="生成独立副本插入画布"
-          onClick={onInsert}
-        >
-          插入
-        </button>
-      </div>
-    );
-  }
+  const meta = getLibraryDisplayMeta(item);
 
   return (
     <div
       ref={setNodeRef}
-      className={`group relative rounded-lg border border-slate-200 bg-white p-2.5 shadow-2xs transition hover:border-blue-300 hover:shadow-sm ${
-        isDragging ? 'opacity-40 ring-2 ring-blue-400' : ''
+      className={`group rounded-lg border border-slate-200/90 bg-white p-2.5 transition hover:border-slate-300 hover:shadow-xs ${
+        isDragging ? 'opacity-40' : ''
       }`}
     >
+      {/* Line 1: Level Badge + Real Semantic Title + Drag Handle */}
       <div className="flex items-start gap-1.5">
         <button
           type="button"
-          className="mt-0.5 shrink-0 cursor-grab rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 active:cursor-grabbing"
-          title="拖拽到中间 A4 画布任意位置"
-          aria-label="拖拽到画布"
+          className="mt-0.5 flex h-5 w-5 shrink-0 cursor-grab items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-700 active:cursor-grabbing"
+          title="拖拽放入简历画布"
+          aria-label={`拖拽 ${meta.title}`}
           {...attributes}
           {...listeners}
         >
@@ -190,115 +68,120 @@ export const LibraryItemCard: React.FC<LibraryItemCardProps> = ({
         </button>
 
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <span
-              className={`inline-flex items-center rounded border px-1 py-0 text-[10px] font-bold leading-4 ${LEVEL_BADGE[item.level]}`}
+              className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold ${
+                item.level === 'L3'
+                  ? 'bg-indigo-50 text-indigo-700'
+                  : item.level === 'L2'
+                    ? 'bg-blue-50 text-blue-700'
+                    : 'bg-slate-100 text-slate-700'
+              }`}
             >
-              {item.level}
+              {meta.levelLabel}
             </span>
-            {item.variantLabel && (
-              <span className="truncate rounded bg-slate-100 px-1.5 py-0 text-[10px] font-medium text-slate-600">
-                {item.variantLabel}
-              </span>
-            )}
-            {variantBadge && variantBadge.total >= 2 && (
-              <span
-                className="rounded border border-indigo-200 bg-indigo-50 px-1 py-0 text-[9.5px] font-bold text-indigo-700"
-                title={`同族变体 ${variantBadge.index}/${variantBadge.total}（画布可用老虎机原地切换）`}
-              >
-                🎰 {variantBadge.index}/{variantBadge.total}
-              </span>
-            )}
-            {jdScore !== undefined && renderJdScoreBadge(jdScore)}
-            {inCanvas && (
-              <span className="rounded bg-emerald-50 px-1 py-0 text-[9.5px] font-semibold text-emerald-700 border border-emerald-200">
-                已在画布
+            <span
+              className="truncate text-[12.5px] font-semibold text-slate-900"
+              title={meta.title}
+            >
+              {meta.title}
+            </span>
+            {jdScore !== undefined && jdScore >= 40 && (
+              <span className="ml-auto shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 text-[10.5px] font-semibold text-emerald-700">
+                匹配 {jdScore}
               </span>
             )}
           </div>
 
-          <div className="mt-1 truncate text-xs font-semibold text-slate-800">{title}</div>
-          <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-slate-500">
-            {snippet}
+          {/* Line 2: Clean 2-Line Readable Content Preview */}
+          <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-slate-600">
+            {meta.preview}
           </p>
 
-          {(item.tags.length > 0 || categoryName || (categories && onChangeCategory)) && (
-            <div className="mt-1.5 flex flex-wrap items-center gap-1">
-              {categories && onChangeCategory ? (
-                <select
-                  value={item.categoryId || ''}
-                  onChange={(e) => onChangeCategory(e.target.value)}
-                  onClick={(e) => e.stopPropagation()}
-                  title="快捷调整所属分类文件夹"
-                  aria-label="调整所属分类"
-                  className="max-w-[110px] rounded border border-slate-200 bg-slate-50 px-1 py-0.5 text-[10px] text-slate-600 hover:border-blue-300 focus:border-blue-500 focus:outline-none"
+          {/* Line 3: Calm Metadata + Hover Actions */}
+          <div className="mt-2 flex items-center justify-between gap-1 text-[11px] text-slate-500">
+            <div className="flex min-w-0 items-center gap-1.5 truncate">
+              {categoryName && <span className="truncate">{categoryName}</span>}
+              {siblings.length > 1 && (
+                <button
+                  type="button"
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+                  onClick={() => setVariantsExpanded((v) => !v)}
                 >
-                  <option value="">未分类</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                categoryName && (
-                  <span className="rounded border border-slate-200/80 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-500">
-                    {categoryName}
-                  </span>
-                )
+                  {variantsExpanded ? (
+                    <ChevronDown className="h-3 w-3" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3" />
+                  )}
+                  {siblings.length} 个版本
+                </button>
               )}
-              {item.tags.slice(0, 3).map((tag) => (
+              {usedInResumes.length > 0 && (
                 <span
-                  key={tag}
-                  className="rounded bg-blue-50/80 px-1.5 py-0.5 text-[10px] text-blue-600"
+                  className="shrink-0 text-emerald-700"
+                  title={`已用于：${usedInResumes.map((u) => u.resumeName).join('、')}`}
                 >
-                  #{tag}
+                  已用 {usedInResumes.length} 处
                 </span>
-              ))}
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1 opacity-85 transition group-hover:opacity-100">
+              <button
+                type="button"
+                className="flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                title="在素材全库中统一编辑"
+                aria-label={`编辑 ${meta.title}`}
+                onClick={() => onOpenInStudio(item.id)}
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                className="inline-flex h-7 items-center gap-0.5 rounded-md bg-slate-900 px-2 text-[11.5px] font-medium text-white hover:bg-slate-800"
+                title="插入当前简历画布"
+                onClick={() => onInsert(item.id)}
+              >
+                <Plus className="h-3 w-3" />
+                插入
+              </button>
+            </div>
+          </div>
+
+          {/* Inline Sibling Version Switcher (only when expanded) */}
+          {variantsExpanded && siblings.length > 1 && (
+            <div className="mt-2 space-y-1 border-t border-slate-100 pt-2">
+              {siblings.map((sib, idx) => {
+                const sm = getLibraryDisplayMeta(sib);
+                return (
+                  <div
+                    key={sib.id}
+                    className="flex items-center justify-between gap-1.5 rounded-md bg-slate-50 px-2 py-1 text-[11.5px]"
+                  >
+                    <span className="truncate text-slate-700">
+                      {sm.variantBadge || `版本 ${idx + 1}`} · {sm.subtitle}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        className="rounded px-1.5 py-0.5 text-slate-600 hover:bg-white"
+                        onClick={() => onOpenInStudio(sib.id)}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded bg-blue-600 px-1.5 py-0.5 font-medium text-white hover:bg-blue-700"
+                        onClick={() => onInsert(sib.id)}
+                      >
+                        插入
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
-        </div>
-      </div>
-
-      {/* Action Footer */}
-      <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-1.5">
-        <button
-          type="button"
-          className="inline-flex items-center gap-1 rounded bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-white transition hover:bg-blue-600"
-          onClick={onInsert}
-        >
-          <PlusCircle className="h-3 w-3" />
-          插入画布
-        </button>
-
-        <div className="flex items-center gap-0.5 text-slate-400">
-          <button
-            type="button"
-            className="rounded p-1 hover:bg-slate-100 hover:text-slate-700"
-            title="编辑库内积木"
-            aria-label="编辑积木"
-            onClick={onEdit}
-          >
-            <Pencil className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            className="rounded p-1 hover:bg-slate-100 hover:text-slate-700"
-            title="复制并新建同族变体"
-            aria-label="新建变体"
-            onClick={onDuplicate}
-          >
-            <Copy className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            className="rounded p-1 hover:bg-red-50 hover:text-red-600"
-            title="从积木库删除"
-            aria-label="删除积木"
-            onClick={onDelete}
-          >
-            <Trash2 className="h-3 w-3" />
-          </button>
         </div>
       </div>
     </div>

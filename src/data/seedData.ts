@@ -7,7 +7,10 @@ export {
   DEFAULT_HEADER,
   INITIAL_CATEGORIES,
   SCHEMA_VERSION,
+  createBlankHeader,
+  createStarterResume,
   createInitialLibraryItems,
   createInitialSeedState,
   hydrateVariantMetadata,
+  type StarterTemplateKind,
 } from './demoSeedData';

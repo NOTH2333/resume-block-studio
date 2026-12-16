@@ -47,17 +47,17 @@ export const HeaderBlockView: React.FC<HeaderBlockViewProps> = ({
         if (!readOnly) setSelection({ kind: 'header' });
       }}
     >
-      {!readOnly && (
+      {isChromeActive && (
         <div className="hover-action-bar">
           <button
             type="button"
-            title="编辑顶部信息与多方案同步"
+            title="编辑顶部信息"
             onClick={(e) => {
               e.stopPropagation();
-              setSelection({ kind: 'header' });
+              setSelection({ kind: 'header' }, true);
             }}
           >
-            <Settings2 className="h-3 w-3" />
+            <Settings2 className="h-3.5 w-3.5" />
             <span>个人信息</span>
           </button>
           <button
@@ -68,18 +68,18 @@ export const HeaderBlockView: React.FC<HeaderBlockViewProps> = ({
               updateHeader({ showHomepage: !header.showHomepage });
             }}
           >
-            <Globe className="h-3 w-3" />
+            <Globe className="h-3.5 w-3.5" />
             <span>{header.showHomepage ? '隐藏主页' : '显示主页'}</span>
           </button>
           <button
             type="button"
-            title="新增一项元信息"
+            title="新增一项头部信息"
             onClick={(e) => {
               e.stopPropagation();
               addHeaderMeta('新信息');
             }}
           >
-            <Plus className="h-3 w-3" />
+            <Plus className="h-3.5 w-3.5" />
             <span>加项</span>
           </button>
         </div>
@@ -90,7 +90,7 @@ export const HeaderBlockView: React.FC<HeaderBlockViewProps> = ({
           html={header.name}
           plainTextOnly
           readOnly={readOnly}
-          placeholder="姓名"
+          placeholder="点击填写姓名"
           onChange={(val) => updateHeader({ name: val }, 'header:name')}
         />
       </div>
@@ -104,9 +104,15 @@ export const HeaderBlockView: React.FC<HeaderBlockViewProps> = ({
             placeholder="个人主页:"
             onChange={(val) => updateHeader({ homepageLabel: val }, 'header:hp_label')}
           />{' '}
-          {readOnly ? (
-            <a href={header.homepageUrl} target="_blank" rel="noopener noreferrer">
-              {header.homepageUrl}
+          {readOnly || privacyMaskMode ? (
+            <a
+              href={privacyMaskMode ? undefined : header.homepageUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {privacyMaskMode
+                ? maskSensitiveContact(header.homepageUrl)
+                : header.homepageUrl}
             </a>
           ) : (
             <InlineRichText
