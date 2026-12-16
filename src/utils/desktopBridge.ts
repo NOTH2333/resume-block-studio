@@ -12,6 +12,7 @@ export interface DesktopLoadResult {
   corruptedPath?: string;
   error?: string;
   backups: DesktopBackupEntry[];
+  isSandbox?: boolean;
 }
 
 export interface DesktopPdfResult {
@@ -45,8 +46,13 @@ export interface DesktopBridgeApi {
     dataDir: string;
     backupsDir: string;
     backupCount: number;
+    isSandbox?: boolean;
   }>;
   loadData: () => Promise<DesktopLoadResult>;
+  setSandboxMode: (
+    enabled: boolean,
+    options?: { reset?: boolean }
+  ) => Promise<DesktopLoadResult>;
   saveDataAtomic: (
     jsonText: string,
     options?: { forceBackup?: boolean }

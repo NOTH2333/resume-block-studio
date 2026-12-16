@@ -400,6 +400,7 @@ export interface WorkbenchState extends PersistedSnapshot {
 
   // Desktop Startup, Recovery & Auto-Updater state
   welcomeOpen: boolean;
+  sandboxMode: boolean;
   corruptRecovery: CorruptRecoveryState | null;
   updaterStatus: DesktopUpdaterStatus;
 
@@ -435,6 +436,8 @@ export interface WorkbenchState extends PersistedSnapshot {
   dismissWelcomeUseDemo: () => void;
   openExistingDesktopDataFile: () => Promise<boolean>;
   changeDesktopDataDir: () => Promise<boolean>;
+  enterSandboxWorkspace: (options?: { reset?: boolean }) => Promise<void>;
+  exitSandboxWorkspace: () => Promise<void>;
   triggerAutoCloudPush: () => Promise<void>;
   bindLocalFileHandle: (
     handle: NativeFileSystemFileHandle,
@@ -871,6 +874,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     selectedLibraryItemId: null,
 
     welcomeOpen: false,
+    sandboxMode: false,
     corruptRecovery: null,
     updaterStatus: { state: 'idle' },
 
@@ -1200,9 +1204,97 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       return true;
     },
 
+    enterSandboxWorkspace: async (options) => {
+      const desktop = getDesktopApi();
+      // First flush current primary data safely to disk before leaving!
+      if (desktop && !get().sandboxMode) {
+        await desktop.saveDataAtomic(get().exportBackupJson());
+      }
+      if (desktop) {
+        const res = await desktop.setSandboxMode(true, { reset: options?.reset ?? true });
+        if (res.status === 'ok' && res.content) {
+          get().importBackupJson(res.content);
+          set({
+            sandboxMode: true,
+            localFilePath: res.dataPath,
+            localFileName: res.fileName,
+            localBackupCount: res.backups.length,
+            welcomeOpen: false,
+          });
+        } else {
+          const blank = createStarterResume('沙盒空白简历', 'blank');
+          set({
+            sandboxMode: true,
+            resumes: [blank],
+            activeResumeId: blank.id,
+            libraryItems: [],
+            globalHeader: clonePlain(blank.header),
+            applications: [],
+            jdTitle: '',
+            jdText: '',
+            jdAnalysis: null,
+            past: [],
+            future: [],
+            historyByResume: {},
+            selection: null,
+            localFilePath: res.dataPath,
+            localFileName: res.fileName,
+            localBackupCount: 0,
+            welcomeOpen: true,
+          });
+        }
+        get().notify('已进入独立空白测试沙盒（你的主简历库完全隔离不受影响）');
+        return;
+      }
+      // Web fallback: open Welcome Wizard in memory only
+      const blank = createStarterResume('沙盒空白简历', 'blank');
+      set({
+        sandboxMode: true,
+        resumes: [blank],
+        activeResumeId: blank.id,
+        libraryItems: [],
+        globalHeader: clonePlain(blank.header),
+        welcomeOpen: true,
+      });
+    },
+
+    exitSandboxWorkspace: async () => {
+      const desktop = getDesktopApi();
+      if (!desktop) {
+        window.location.reload();
+        return;
+      }
+      const res = await desktop.setSandboxMode(false);
+      if (res.status === 'ok' && res.content) {
+        get().importBackupJson(res.content);
+        set({
+          sandboxMode: false,
+          localFileStatus: 'synced',
+          localFilePath: res.dataPath,
+          localFileName: res.fileName,
+          localBackupCount: res.backups.length,
+          welcomeOpen: false,
+        });
+        get().notify(`已切回主简历库：${res.fileName}`);
+      } else {
+        set({
+          sandboxMode: false,
+          localFilePath: res.dataPath,
+          localFileName: res.fileName,
+        });
+        get().notify('已切回主工作空间');
+      }
+    },
+
     triggerAutoCloudPush: async () => {
       const st = get();
-      if (!st.ghConfig.autoSync || !st.ghConfig.token || !st.ghConfig.owner || !st.ghConfig.repo) {
+      if (
+        st.sandboxMode ||
+        !st.ghConfig.autoSync ||
+        !st.ghConfig.token ||
+        !st.ghConfig.owner ||
+        !st.ghConfig.repo
+      ) {
         return;
       }
       if (typeof navigator !== 'undefined' && !navigator.onLine) {

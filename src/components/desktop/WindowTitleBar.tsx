@@ -65,6 +65,9 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
   const past = useWorkbenchStore((s) => s.past);
   const future = useWorkbenchStore((s) => s.future);
   const localFileStatus = useWorkbenchStore((s) => s.localFileStatus);
+  const sandboxMode = useWorkbenchStore((s) => s.sandboxMode);
+  const enterSandboxWorkspace = useWorkbenchStore((s) => s.enterSandboxWorkspace);
+  const exitSandboxWorkspace = useWorkbenchStore((s) => s.exitSandboxWorkspace);
 
   const selectResume = useWorkbenchStore((s) => s.selectResume);
   const createResume = useWorkbenchStore((s) => s.createResume);
@@ -247,16 +250,42 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
                       <span className={kbdCls}>Ctrl+S</span>
                     </button>
                     {desktop && (
-                      <button
-                        type="button"
-                        className={menuItemCls}
-                        onClick={() => {
-                          closeAll();
-                          void openExistingDesktopDataFile();
-                        }}
-                      >
-                        <span>打开本机数据文件 (.json)…</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className={menuItemCls}
+                          onClick={() => {
+                            closeAll();
+                            void openExistingDesktopDataFile();
+                          }}
+                        >
+                          <span>打开本机数据文件 (.json)…</span>
+                        </button>
+                        {sandboxMode ? (
+                          <button
+                            type="button"
+                            className="flex w-full items-center justify-between gap-4 rounded-md bg-blue-50 px-2.5 py-1.5 text-left text-[12px] font-medium text-blue-700 hover:bg-blue-100"
+                            onClick={() => {
+                              closeAll();
+                              void exitSandboxWorkspace();
+                            }}
+                          >
+                            <span>返回我的真实简历库</span>
+                            <span className="text-[11px]">退出沙盒</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className={menuItemCls}
+                            onClick={() => {
+                              closeAll();
+                              void enterSandboxWorkspace({ reset: true });
+                            }}
+                          >
+                            <span>打开空白测试沙盒（隔离不改原稿）</span>
+                          </button>
+                        )}
+                      </>
                     )}
                     <button
                       type="button"
@@ -616,8 +645,18 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
         ))}
       </div>
 
-      {/* Center: Active Document Switcher (clean, calm, draggable blank space around it) */}
-      <div className="desktop-no-drag relative mx-2 flex min-w-0 items-center justify-center">
+      {/* Center: Active Document Switcher + Sandbox Mode Banner Pill */}
+      <div className="desktop-no-drag relative mx-2 flex min-w-0 items-center justify-center gap-1.5">
+        {sandboxMode && (
+          <button
+            type="button"
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-indigo-300 bg-indigo-50 px-2.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100"
+            title="当前处于独立测试沙盒，不影响你的真实简历数据。点击立即返回主简历库。"
+            onClick={() => void exitSandboxWorkspace()}
+          >
+            <span>测试沙盒 · 点此返回我的简历库</span>
+          </button>
+        )}
         <button
           type="button"
           className="flex h-7 max-w-[260px] items-center gap-1.5 rounded-md px-2.5 text-[12px] font-semibold text-slate-800 transition hover:bg-slate-200/70 sm:max-w-[340px]"

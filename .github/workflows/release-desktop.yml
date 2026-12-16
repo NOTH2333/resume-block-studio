@@ -25,10 +25,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build & Package Windows Setup + Portable EXE
+      - name: Build & Publish Windows Setup + Portable EXE (enables electron-updater)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npm run dist:win
+        run: |
+          node scripts/build-desktop.mjs
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            npx electron-builder --win --publish always
+          else
+            npx electron-builder --win
+          fi
+        shell: bash
 
       - name: Upload Windows Installers Artifact
         uses: actions/upload-artifact@v4
@@ -37,3 +44,4 @@ jobs:
           path: |
             release/*.exe
             release/latest.yml
+            release/*.blockmap

@@ -12,9 +12,14 @@ const AUTO_BACKUP_INTERVAL_MS = 2 * 60 * 1000;
 
 let mainWindow: BrowserWindow | null = null;
 let lastAutoBackupAt = 0;
+let sandboxMode = false;
 
 function getSettingsPath(): string {
   return path.join(app.getPath('userData'), 'studio-settings.json');
+}
+
+function getSandboxFilePath(): string {
+  return path.join(app.getPath('userData'), 'sandbox', 'sandbox-data.json');
 }
 
 function getSecretsPath(): string {
@@ -46,6 +51,7 @@ function writeSettings(patch: Partial<AppSettings>): void {
 }
 
 function getActiveDataFilePath(): string {
+  if (sandboxMode) return getSandboxFilePath();
   const settings = readSettings();
   return settings.dataFilePath || getDefaultDataFilePath();
 }
@@ -307,6 +313,42 @@ function registerIpcHandlers(): void {
   ipcMain.handle('window:close', () => mainWindow?.close());
 
   // Storage info & load
+  const loadActiveStorage = () => {
+    const dataPath = getActiveDataFilePath();
+    const fileName = path.basename(dataPath);
+    const backups = listBackups(dataPath);
+
+    if (!fs.existsSync(dataPath)) {
+      return { status: 'empty' as const, dataPath, fileName, backups, isSandbox: sandboxMode };
+    }
+
+    try {
+      const content = fs.readFileSync(dataPath, 'utf8');
+      const parsed = JSON.parse(content) as { resumes?: unknown };
+      if (!parsed || !Array.isArray(parsed.resumes) || parsed.resumes.length === 0) {
+        throw new Error('数据文件缺少有效的 resumes 数组');
+      }
+      return { status: 'ok' as const, dataPath, fileName, content, backups, isSandbox: sandboxMode };
+    } catch (err) {
+      const stamp = Date.now();
+      const corruptedPath = `${dataPath}.corrupted.${stamp}.json`;
+      try {
+        fs.copyFileSync(dataPath, corruptedPath);
+      } catch {
+        // ignore
+      }
+      return {
+        status: 'corrupted' as const,
+        dataPath,
+        fileName,
+        corruptedPath,
+        error: err instanceof Error ? err.message : '数据文件损坏或格式无效',
+        backups,
+        isSandbox: sandboxMode,
+      };
+    }
+  };
+
   ipcMain.handle('storage:getInfo', () => {
     const dataPath = getActiveDataFilePath();
     const backups = listBackups(dataPath);
@@ -316,44 +358,27 @@ function registerIpcHandlers(): void {
       dataDir: path.dirname(dataPath),
       backupsDir: getBackupsDir(dataPath),
       backupCount: backups.length,
+      isSandbox: sandboxMode,
     };
   });
 
-  ipcMain.handle('storage:load', () => {
-    const dataPath = getActiveDataFilePath();
-    const fileName = path.basename(dataPath);
-    const backups = listBackups(dataPath);
+  ipcMain.handle('storage:load', () => loadActiveStorage());
 
-    if (!fs.existsSync(dataPath)) {
-      return { status: 'empty', dataPath, fileName, backups };
-    }
-
-    try {
-      const content = fs.readFileSync(dataPath, 'utf8');
-      const parsed = JSON.parse(content) as { resumes?: unknown };
-      if (!parsed || !Array.isArray(parsed.resumes) || parsed.resumes.length === 0) {
-        throw new Error('数据文件缺少有效的 resumes 数组');
+  ipcMain.handle(
+    'storage:setSandboxMode',
+    (_ev, enabled: boolean, options?: { reset?: boolean }) => {
+      sandboxMode = Boolean(enabled);
+      if (sandboxMode && options?.reset) {
+        try {
+          const sp = getSandboxFilePath();
+          if (fs.existsSync(sp)) fs.rmSync(sp, { force: true });
+        } catch {
+          // ignore
+        }
       }
-      return { status: 'ok', dataPath, fileName, content, backups };
-    } catch (err) {
-      // Quarantine corrupted file safely so user data is NEVER silently destroyed!
-      const stamp = Date.now();
-      const corruptedPath = `${dataPath}.corrupted.${stamp}.json`;
-      try {
-        fs.copyFileSync(dataPath, corruptedPath);
-      } catch {
-        // ignore
-      }
-      return {
-        status: 'corrupted',
-        dataPath,
-        fileName,
-        corruptedPath,
-        error: err instanceof Error ? err.message : '数据文件损坏或格式无效',
-        backups,
-      };
+      return loadActiveStorage();
     }
-  });
+  );
 
   ipcMain.handle(
     'storage:saveAtomic',

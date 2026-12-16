@@ -14,6 +14,7 @@ export interface DesktopLoadResult {
   corruptedPath?: string;
   error?: string;
   backups: DesktopBackupEntry[];
+  isSandbox?: boolean;
 }
 
 export interface DesktopPdfResult {
@@ -54,8 +55,13 @@ const desktopApi = {
     dataDir: string;
     backupsDir: string;
     backupCount: number;
+    isSandbox?: boolean;
   }> => ipcRenderer.invoke('storage:getInfo'),
   loadData: (): Promise<DesktopLoadResult> => ipcRenderer.invoke('storage:load'),
+  setSandboxMode: (
+    enabled: boolean,
+    options?: { reset?: boolean }
+  ): Promise<DesktopLoadResult> => ipcRenderer.invoke('storage:setSandboxMode', enabled, options),
   saveDataAtomic: (
     jsonText: string,
     options?: { forceBackup?: boolean }
